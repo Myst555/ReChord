@@ -417,9 +417,11 @@ class PlaybackService : MediaLibraryService() {
                 else -> MixerBehavior.DEFAULT
             }
             val actualFormat = currentAudioInputFormat?.let { fmt ->
+                val depth = bitDepthForEncoding(fmt.pcmEncoding) ?: return@let null
+                if (fmt.sampleRate <= 0 || fmt.channelCount < 1) return@let null
                 AudioFormat(
                     sampleRate = fmt.sampleRate.toUInt(),
-                    bitDepth = bitDepthForEncoding(fmt.pcmEncoding).toUShort(),
+                    bitDepth = depth.toUShort(),
                     channels = fmt.channelCount.coerceAtLeast(1).toUByte(),
                 )
             }
@@ -447,12 +449,12 @@ class PlaybackService : MediaLibraryService() {
             )
         }
 
-        private fun bitDepthForEncoding(encoding: Int): Int = when {
+        private fun bitDepthForEncoding(encoding: Int): Int? = when {
             encoding == android.media.AudioFormat.ENCODING_PCM_16BIT -> 16
             encoding == android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
             encoding == android.media.AudioFormat.ENCODING_PCM_32BIT -> 32
             encoding == android.media.AudioFormat.ENCODING_PCM_FLOAT -> 32
-            else -> 16
+            else -> null
         }
 
         override suspend fun rebuild() = try {
