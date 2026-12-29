@@ -353,15 +353,16 @@ class PlaybackService : MediaLibraryService() {
             lower.endsWith(".dff") -> LocalCodec.DFF
             else -> run { rustPlayer.clearSource(); return } // not lossless — leave to ExoPlayer
         }
-        // Use defaults; exact format is reported later via reportOutputFacts()
-        // when the renderer confirms it. Media3's MediaItem doesn't carry
-        // sampleRate/channelCount/bitDepth directly.
+        // Exact format is reported later via reportOutputFacts() when the
+        // renderer confirms it. Media3's MediaItem doesn't carry
+        // sampleRate/channelCount/bitDepth directly, so pass unknown (0)
+        // rather than fabricating a source format.
         rustPlayer.loadSource(
             path = path,
             codec = codec,
-            sampleRate = 44100,
-            bitDepth = 16,
-            channels = 2,
+            sampleRate = 0,
+            bitDepth = 0,
+            channels = 0,
         )
     }
 
@@ -416,14 +417,21 @@ class PlaybackService : MediaLibraryService() {
                     MixerBehavior.BIT_PERFECT
                 else -> MixerBehavior.DEFAULT
             }
-            val actualFormat = currentAudioInputFormat?.let { fmt ->
-                val depth = bitDepthForEncoding(fmt.pcmEncoding) ?: return@let null
-                if (fmt.sampleRate <= 0 || fmt.channelCount < 1) return@let null
-                AudioFormat(
-                    sampleRate = fmt.sampleRate.toUInt(),
-                    bitDepth = depth.toUShort(),
-                    channels = fmt.channelCount.coerceAtLeast(1).toUByte(),
-                )
+            val actualFormat = when {
+                BitPerfectOutput.status.value.active &&
+                    BitPerfectOutput.status.value.driver == "Direct USB" &&
+                    BitPerfectOutput.status.value.exact &&
+                    !BitPerfectOutput.status.value.dacLimited &&
+                    BitPerfectOutput.status.value.exclusiveOutputVerified &&
+                    BitPerfectOutput.status.value.sampleRateHz > 0 &&
+                    BitPerfectOutput.status.value.outputBits > 0 &&
+                    BitPerfectOutput.status.value.channelCount > 0 ->
+                    AudioFormat(
+                        sampleRate = BitPerfectOutput.status.value.sampleRateHz.toUInt(),
+                        bitDepth = BitPerfectOutput.status.value.outputBits.toUShort(),
+                        channels = BitPerfectOutput.status.value.channelCount.coerceAtLeast(1).toUByte(),
+                    )
+                else -> null
             }
             val effectsActive = BitPerfectOutput.status.value.active && BitPerfectOutput.status.value.appliedGain < 1f ||
                 AppSettings.equalizerEnabled.value || AppSettings.dolbyAtmos.value
