@@ -1400,7 +1400,6 @@ private fun FidelitySummary(
 ) {
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val rustLabel = rustOutputStatusLabel(rustOutputStatus)
-    val rustScore = rustOutputStatusScore(rustOutputStatus)
     val isBluePath = rustLabel in BLUE_PATH_LABELS
     val badgeColor = when {
         rustOutputStatus == OutputStatus.BIT_PERFECT -> Color(0xFF84D9AE)
@@ -1416,12 +1415,6 @@ private fun FidelitySummary(
         isBluePath -> Color(0xFF74C7FF)
         else -> Color.White
     }
-    val animatedTarget by animateFloatAsState(
-        targetValue = rustScore.toFloat(),
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-        label = "fidelityScore",
-    )
-    val animatedScore = if (reduceAnimation) rustScore.toFloat() else animatedTarget
 
     Column(
         modifier = Modifier
@@ -1449,78 +1442,30 @@ private fun FidelitySummary(
                         size = arcSize,
                         style = Stroke(width = stroke, cap = StrokeCap.Round),
                     )
-                    val sweep = 270f * (animatedScore / 100f).coerceIn(0f, 1f)
-                    if (sweep > 0f) {
-                        drawArc(
-                            color = accent.copy(alpha = 0.14f),
-                            startAngle = 135f,
-                            sweepAngle = sweep,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = stroke * 2.4f, cap = StrokeCap.Round),
-                        )
-                        drawArc(
-                            color = accent.copy(alpha = 0.92f),
-                            startAngle = 135f,
-                            sweepAngle = sweep,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = stroke, cap = StrokeCap.Round),
-                        )
-                    }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = animatedScore.roundToInt().toString(),
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.W700,
-                        ),
-                        color = accent,
-                    )
-                    Text(
-                        text = "/ 100",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        color = Color.White.copy(alpha = 0.45f),
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(16.dp))
-
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "FIDELITY",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.4.sp,
-                    ),
-                    color = Color.White.copy(alpha = 0.5f),
-                )
-                Text(
-                    text = rustLabel,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = Color.White,
-                    modifier = Modifier.padding(top = 1.dp),
-                )
-                Box(
-                    modifier = Modifier
-                        .padding(top = 5.dp)
-                        .background(badgeColor.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-                        .border(0.5.dp, badgeColor.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
                         text = rustLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = badgeColor,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = Color.White,
+                        modifier = Modifier.padding(top = 1.dp),
                     )
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 5.dp)
+                            .background(badgeColor.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                            .border(0.5.dp, badgeColor.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = rustLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = badgeColor,
+                        )
+                    }
                 }
 
             }
@@ -1867,18 +1812,10 @@ internal fun formatUsbCapability(raw: String): String {
 
 /** Maps Rust's OutputStatus to a human-readable fidelity label. */
 internal fun rustOutputStatusLabel(status: OutputStatus): String = when (status) {
-    OutputStatus.BIT_PERFECT -> AudioFidelity.LABEL_DIRECT_USB
+    OutputStatus.BIT_PERFECT -> AudioFidelity.LABEL_BIT_PERFECT
     OutputStatus.PROCESSING -> "Processing"
     OutputStatus.LOSSY -> AudioFidelity.LABEL_CONVERTED
     OutputStatus.IDLE -> AudioFidelity.LABEL_STANDARD
-}
-
-/** Maps Rust's OutputStatus to a 0–100 fidelity score. */
-internal fun rustOutputStatusScore(status: OutputStatus): Int = when (status) {
-    OutputStatus.BIT_PERFECT -> 100
-    OutputStatus.PROCESSING -> 75
-    OutputStatus.LOSSY -> 50
-    OutputStatus.IDLE -> 0
 }
 
 /** Maps Rust's OutputStatus to a color for badges/accent. */

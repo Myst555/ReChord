@@ -341,8 +341,8 @@ class PlaybackService : MediaLibraryService() {
      * left to ExoPlayer (status stays Idle/Lossy).
      */
     private fun notifyRustTrackChanged(mediaItem: MediaItem?) {
-        val uri = mediaItem?.localConfiguration?.uri ?: return
-        val path = uri.path ?: return
+        val uri = mediaItem?.localConfiguration?.uri ?: run { rustPlayer.clearSource(); return }
+        val path = uri.path ?: run { rustPlayer.clearSource(); return }
         val lower = path.lowercase()
         val codec = when {
             lower.endsWith(".flac") -> LocalCodec.FLAC
@@ -350,7 +350,7 @@ class PlaybackService : MediaLibraryService() {
             lower.endsWith(".alac") || lower.endsWith(".m4a") -> LocalCodec.ALAC
             lower.endsWith(".dsf") -> LocalCodec.DSF
             lower.endsWith(".dff") -> LocalCodec.DFF
-            else -> return // not lossless — leave to ExoPlayer
+            else -> run { rustPlayer.clearSource(); return } // not lossless — leave to ExoPlayer
         }
         // Use defaults; exact format is reported later via reportOutputFacts()
         // when the renderer confirms it. Media3's MediaItem doesn't carry
@@ -403,8 +403,9 @@ class PlaybackService : MediaLibraryService() {
                 AudioRouting.Kind.OTHER -> OutputDeviceType.OTHER
             }
             val mixerBehaviorGranted = when {
-                AppSettings.bitPerfectMode.value == BitPerfectMode.USB_DIRECT -> MixerBehavior.EXCLUSIVE_DIRECT
-                AppSettings.bitPerfectMode.value != BitPerfectMode.OFF -> MixerBehavior.BIT_PERFECT
+                BitPerfectOutput.status.value.active && BitPerfectOutput.status.value.driver == "Direct USB" ->
+                    MixerBehavior.EXCLUSIVE_DIRECT
+                BitPerfectOutput.status.value.active -> MixerBehavior.BIT_PERFECT
                 else -> MixerBehavior.DEFAULT
             }
             val actualFormat = currentAudioInputFormat?.let {
@@ -414,9 +415,15 @@ class PlaybackService : MediaLibraryService() {
                     channels = it.channelCount.coerceAtLeast(1).toUByte(),
                 )
             }
-            val effectsActive = AppSettings.equalizerEnabled.value || AppSettings.dolbyAtmos.value
+            val effectsActive = BitPerfectOutput.status.value.active && BitPerfectOutput.status.value.appliedGain < 1f ||
+                AppSettings.equalizerEnabled.value || AppSettings.dolbyAtmos.value
             val volumeMode = if (AppSettings.usbSoftwareVolume.value) VolumeMode.SOFTWARE else VolumeMode.HARDWARE
-            val verification = if (routeKind == AudioRouting.Kind.USB || routeKind == AudioRouting.Kind.WIRED) Verification.VERIFIED else Verification.ASSUMED
+            val verification = when {
+                BitPerfectOutput.status.value.dacOutputVerified ||
+                    BitPerfectOutput.status.value.androidMixerOutputVerified ||
+                    BitPerfectOutput.status.value.exclusiveOutputVerified -> Verification.VERIFIED
+                else -> Verification.ASSUMED
+            }
             rustFidelity.reportOutputFacts(
                 deviceId = deviceId,
                 deviceType = deviceType,
@@ -2640,3 +2647,4 @@ internal fun lyricsSettingChanges(
 ): Flow<List<Any>> = combine(synced, sources, order, prioritizeSyllableSync) { s, src, o, p ->
     listOf(s, src, o, p)
 }.distinctUntilChanged()
+

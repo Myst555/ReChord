@@ -106,6 +106,7 @@ object AudioFidelity {
     const val GRADE_CHECKING = "Checking Output"
 
     const val LABEL_DIRECT_USB = "Direct USB"
+    const val LABEL_BIT_PERFECT = "Bit-perfect"
     const val LABEL_NATIVE_DSD = "Native DSD"
     const val LABEL_USB_DOP = "USB DoP"
     const val LABEL_ANDROID_USB = "Android 14+ USB"

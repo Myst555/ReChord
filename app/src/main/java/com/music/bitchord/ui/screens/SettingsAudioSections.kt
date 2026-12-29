@@ -225,7 +225,6 @@ import com.music.bitchord.ui.components.BLUE_PATH_LABELS
 import com.music.bitchord.ui.components.directUsbBlockReasonText
 import com.music.bitchord.ui.components.rememberLiveAudioFidelity
 import com.music.bitchord.ui.components.rustOutputStatusLabel
-import com.music.bitchord.ui.components.rustOutputStatusScore
 import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.R
 import com.music.bitchord.data.sources.DeviceCodecs
@@ -1528,7 +1527,6 @@ internal fun LiveAudioFidelitySettingsCard(
     val assessment = live.assessment
     val rustStatus = live.rustOutputStatus
     val rustLabel = rustOutputStatusLabel(rustStatus)
-    val rustScore = rustOutputStatusScore(rustStatus)
     val isBluePath = rustLabel in BLUE_PATH_LABELS
     val accent = when {
         rustStatus == OutputStatus.BIT_PERFECT ->
@@ -1543,12 +1541,6 @@ internal fun LiveAudioFidelitySettingsCard(
     }
     val warnAccent = if (darkTheme) Color(0xFFFFB86B) else Color(0xFF9A4D00)
     val trackRing = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-    val animatedTarget by animateFloatAsState(
-        targetValue = rustScore.toFloat(),
-        animationSpec = tween(durationMillis = 500),
-        label = "settingsFidelityScore",
-    )
-    val animatedScore = if (reduceAnimation) rustScore.toFloat() else animatedTarget
     val blockReason = live.blockReason
     if (compact) {
         Row(
@@ -1570,7 +1562,7 @@ internal fun LiveAudioFidelitySettingsCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = animatedScore.roundToInt().toString(),
+                        text = rustLabel,
                         maxLines = 1,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 12.sp,
@@ -1582,7 +1574,7 @@ internal fun LiveAudioFidelitySettingsCard(
                 Text(
                     text = blockReason?.let { directUsbBlockReasonText(it) }
                         ?: live.formatLine
-                        ?: "${rustLabel} · ${rustOutputStatusLabel(rustStatus)}",
+                        ?: rustLabel,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall.copy(
@@ -1675,21 +1667,9 @@ internal fun LiveAudioFidelitySettingsCard(
                             size = arcSize,
                             style = Stroke(width = stroke, cap = StrokeCap.Round),
                         )
-                        val sweep = 270f * (animatedScore / 100f).coerceIn(0f, 1f)
-                        if (sweep > 0f) {
-                            drawArc(
-                                color = accent,
-                                startAngle = 135f,
-                                sweepAngle = sweep,
-                                useCenter = false,
-                                topLeft = topLeft,
-                                size = arcSize,
-                                style = Stroke(width = stroke, cap = StrokeCap.Round),
-                            )
-                        }
                     }
                     Text(
-                        text = animatedScore.roundToInt().toString(),
+                        text = rustLabel,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 18.sp,
                             fontWeight = FontWeight.W700,
@@ -1721,7 +1701,7 @@ internal fun LiveAudioFidelitySettingsCard(
                             )
                         }
                         Text(
-                            text = rustOutputStatusLabel(rustStatus),
+                            text = rustLabel,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium.copy(
