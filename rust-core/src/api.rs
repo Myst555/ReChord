@@ -1,0 +1,1917 @@
+//! THE BOUNDARY between Rust and Kotlin.
+//!
+//! Rule: change this file first, then regenerate the Kotlin bindings
+//! (`scripts/gen-bindings.sh`). Never hand-write JNI.
+//!
+//! Rule: Kotlin can *report facts* (`report_output_facts`) but can never
+//! *set* the fidelity label. Only `fidelity.rs` produces `OutputStatus`.
+
+use std::sync::Mutex;
+
+use crate::fidelity;
+
+// ---------------------------------------------------------------------
+// Basic types
+// ---------------------------------------------------------------------
+
+/// A PCM audio format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct AudioFormat {
+    pub sample_rate: u32,
+    pub bit_depth: u16,
+    pub channels: u8,
+}
+
+/// Which codec a local file uses. `Flac`, `Wav`, `Alac`, `Dsf`, and `Dff` are lossless.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LocalCodec {
+    Flac,
+    Wav,
+    Alac,
+    Dsf,
+    Dff,
+    Mp3,
+    Aac,
+    Ogg,
+    Opus,
+}
+
+impl LocalCodec {
+    pub fn is_lossless(self) -> bool {
+        matches!(
+            self,
+            LocalCodec::Flac
+                | LocalCodec::Wav
+                | LocalCodec::Alac
+                | LocalCodec::Dsf
+                | LocalCodec::Dff
+        )
+    }
+
+    pub fn is_dsd(self) -> bool {
+        matches!(self, LocalCodec::Dsf | LocalCodec::Dff)
+    }
+}
+
+/// Preferred transport strategy for 1-bit DSD playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DsdOutputMode {
+    AutoDop,
+    NativeRaw,
+    PcmDecimated,
+}
+
+/// Where the audio comes from.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum TrackSource {
+    LocalFile { path: String, codec: LocalCodec },
+    PeerStream { peer_id: String },
+    YouTubeMusic { video_id: String },
+}
+
+// ---------------------------------------------------------------------
+// Facts that Kotlin observes about the Android output path
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OutputDeviceType {
+    UsbDac,
+    Bluetooth,
+    Speaker,
+    Headset,
+    Other,
+}
+
+/// What the platform actually granted us (not what we asked for).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MixerBehavior {
+    /// Android 14+ system bit-perfect mixer behavior (Tier A).
+    BitPerfect,
+    /// We talk to the USB device directly, no Android mixer (Tier B).
+    ExclusiveDirect,
+    /// Normal Android mixer (Tier C).
+    Default,
+    Unspecified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VolumeMode {
+    Hardware,
+    Software,
+    Unknown,
+}
+
+/// `Verified` = Kotlin read it back from the platform.
+/// `Assumed`  = Kotlin is guessing. Assumed facts can never yield BitPerfect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Verification {
+    Verified,
+    Assumed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OutputFacts {
+    /// AudioDeviceInfo id, or -1 if unknown.
+    pub device_id: i32,
+    pub device_type: OutputDeviceType,
+    pub mixer_behavior_granted: MixerBehavior,
+    /// None if the platform did not report a format.
+    pub actual_format: Option<AudioFormat>,
+    /// Any AudioEffect active (EQ, bass boost, virtualizer, ...).
+    pub effects_active: bool,
+    pub volume_mode: VolumeMode,
+    pub verification: Verification,
+}
+
+// ---------------------------------------------------------------------
+// Status and state (Rust -> Kotlin)
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OutputMode {
+    BitPerfectExclusive,
+    ManagedMixer,
+}
+
+/// The fidelity label shown in the UI. Computed ONLY in `fidelity.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OutputStatus {
+    BitPerfect,
+    Processing,
+    Lossy,
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PlaybackState {
+    Stopped,
+    Buffering,
+    RenegotiatingHardware { target_format: AudioFormat },
+    Playing { position_ms: u64, duration_ms: u64 },
+    Paused { position_ms: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PeerInfo {
+    UsbAoa,
+    Network { addr: String },
+    WifiDirect,
+}
+
+// ---------------------------------------------------------------------
+// Parametric EQ (software DSP: while active, status is never BitPerfect)
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FilterKind {
+    Peaking,
+    LowShelf,
+    HighShelf,
+    LowPass,
+    HighPass,
+    Notch,
+    BandPass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct PeqBand {
+    pub enabled: bool,
+    pub kind: FilterKind,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PeqPreset {
+    pub name: String,
+    pub preamp_db: f32,
+    pub bands: Vec<PeqBand>,
+}
+
+// ---------------------------------------------------------------------
+// USB audio (Tier B): what a DAC says about itself
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UsbSyncType {
+    Async,
+    Adaptive,
+    Synchronous,
+    None,
+}
+
+/// One playback "alternate setting" of the DAC: a bit depth / format choice.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UsbAudioAltSetting {
+    pub interface_number: u8,
+    pub alt_setting: u8,
+    pub channels: u8,
+    /// Bytes per sample slot on the wire (2, 3 or 4).
+    pub subslot_bytes: u8,
+    /// Significant bits (16, 24, 32).
+    pub bit_resolution: u8,
+    pub is_pcm: bool,
+    /// Native DSD ("raw data") format.
+    pub is_raw_dsd: bool,
+    pub endpoint_address: u8,
+    pub max_packet_size: u16,
+    pub interval: u8,
+    pub sync: UsbSyncType,
+    pub feedback_endpoint: Option<u8>,
+    pub feedback_max_packet: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UsbDacInfo {
+    pub vendor_id: u16,
+    pub product_id: u16,
+    /// 2 for USB Audio Class 2.0 (the only version supported so far).
+    pub uac_version: u8,
+    pub audio_control_interface: u8,
+    pub clock_source_id: Option<u8>,
+    /// The host may set the sample rate on the clock source.
+    pub clock_rate_writable: bool,
+    pub feature_unit_id: Option<u8>,
+    /// The DAC has its own hardware volume control on at least one channel.
+    pub has_hardware_volume: bool,
+    /// Channel numbers that have volume control (0 = master, 1 = left, 2 = right, ...).
+    pub volume_channels: Vec<u8>,
+    pub has_hardware_mute: bool,
+    pub alt_settings: Vec<UsbAudioAltSetting>,
+}
+
+/// A USB control transfer for Kotlin to perform on the open connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct UsbControlRequest {
+    pub request_type: u8,
+    pub request: u8,
+    pub value: u16,
+    pub index: u16,
+    pub length: u16,
+}
+
+/// One sample-rate range reported by the DAC (min == max means one fixed rate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RateRange {
+    pub min_hz: u32,
+    pub max_hz: u32,
+    pub step_hz: u32,
+}
+
+/// Hardware volume range reported by a UAC2 Feature Unit (1/256 dB fixed-point units).
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct VolumeRange {
+    pub min_raw: i16,
+    pub max_raw: i16,
+    pub step_raw: u16,
+    pub min_db: f32,
+    pub max_db: f32,
+    pub step_db: f32,
+}
+
+// ---------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum PlayerError {
+    #[error("decode error: {msg}")]
+    Decode { msg: String },
+    #[error("output error: {msg}")]
+    Output { msg: String },
+    #[error("usb hardware error: {msg}")]
+    UsbHardware { msg: String },
+    #[error("network error: {msg}")]
+    Network { msg: String },
+    #[error("auth error: {msg}")]
+    Auth { msg: String },
+    #[error("extractor error: {msg}")]
+    Extractor { msg: String },
+    #[error("io error: {msg}")]
+    Io { msg: String },
+    #[error("invalid preset: {msg}")]
+    InvalidPreset { msg: String },
+}
+
+// ---------------------------------------------------------------------
+// Callback: the ONE channel from Rust to Kotlin. No polling.
+// ---------------------------------------------------------------------
+
+#[uniffi::export(callback_interface)]
+pub trait PlaybackObserver: Send + Sync {
+    fn on_state_changed(&self, state: PlaybackState);
+    fn on_track_ended(&self);
+    fn on_output_status_changed(&self, status: OutputStatus);
+    fn on_stream_stats(&self, buffer_ms: u32, underruns: u32);
+    fn on_error(&self, message: String);
+}
+
+// ---------------------------------------------------------------------
+// Free functions
+// ---------------------------------------------------------------------
+
+/// P0 smoke test: proves Kotlin can call into Rust.
+#[uniffi::export]
+pub fn hello_from_rust() -> String {
+    format!(
+        "Hello from Rust! dazzit-core v{}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// Parse AutoEq / Equalizer APO style text into a preset.
+#[uniffi::export]
+pub fn parse_peq_text(name: String, text: String) -> Result<PeqPreset, PlayerError> {
+    crate::dsp::peq::parse_text(&name, &text)
+}
+
+/// Write a preset as AutoEq / Equalizer APO style text.
+#[uniffi::export]
+pub fn export_peq_text(preset: PeqPreset) -> String {
+    crate::dsp::peq::to_text(&preset)
+}
+
+/// Total EQ response (dB) at one frequency, for drawing the curve.
+#[uniffi::export]
+pub fn peq_response_db(preset: PeqPreset, sample_rate: u32, freq_hz: f32) -> f32 {
+    crate::dsp::peq::response_db(&preset, sample_rate, freq_hz)
+}
+
+/// Preamp (dB, zero or negative) that keeps the band boosts from clipping.
+#[uniffi::export]
+pub fn peq_recommended_preamp_db(preset: PeqPreset, sample_rate: u32) -> f32 {
+    crate::dsp::peq::recommended_preamp_db(&preset, sample_rate)
+}
+
+/// Graphic EQ fixes centre frequency and bandwidth. Only the gain is editable.
+#[uniffi::export]
+pub fn graphic_eq(gains: Vec<f32>) -> Result<PeqPreset, PlayerError> {
+    crate::dsp::peq::graphic(&gains)
+}
+
+#[uniffi::export]
+pub fn eq_band_limit() -> u32 {
+    crate::dsp::peq::MAX_BANDS as u32
+}
+
+#[uniffi::export]
+pub fn measurement_curve(text: String) -> Result<Vec<f32>, PlayerError> {
+    crate::dsp::measurement::curve(&text)
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct FitOptions {
+    pub advanced: bool,
+    pub shelves: bool,
+    pub bands: u32,
+    pub low_hz: f32,
+    pub high_hz: f32,
+    pub min_q: f32,
+    pub max_q: f32,
+    pub cut_db: f32,
+    pub boost_db: f32,
+    pub strength: f32,
+}
+
+#[derive(uniffi::Record)]
+pub struct FitResult {
+    pub preset: PeqPreset,
+    pub before_db: f32,
+    pub after_db: f32,
+}
+
+#[uniffi::export]
+pub fn fit_equalizer(
+    measured: Vec<f32>,
+    target: Vec<f32>,
+    options: FitOptions,
+) -> Result<FitResult, PlayerError> {
+    crate::dsp::autoeq::fit(&measured, &target, &options)
+}
+
+/// Batch preview for the Android editor. First value is guarded preamp,
+/// followed by 121 evenly log-spaced response samples from 20 Hz to 20 kHz.
+#[uniffi::export]
+pub fn eq_preview(mut preset: PeqPreset) -> Vec<f32> {
+    let rate = 48000;
+    preset.preamp_db = preset
+        .preamp_db
+        .min(crate::dsp::peq::recommended_preamp_db(&preset, rate));
+    let mut points = vec![preset.preamp_db];
+    for step in 0..=120 {
+        let hz = 20. * 10f32.powf(step as f32 / 40.);
+        points.push(crate::dsp::peq::response_db(&preset, rate, hz).clamp(-60., 60.));
+    }
+    points
+}
+
+/// Understand a DAC from the raw USB descriptors Android hands to Kotlin.
+#[uniffi::export]
+pub fn parse_usb_descriptors(raw: Vec<u8>) -> Result<UsbDacInfo, PlayerError> {
+    crate::usb::descriptors::parse(&raw)
+}
+
+/// Control request asking the DAC which sample rates it supports.
+/// Use `length = 2` first, then `uac2_range_response_length` for the full read.
+#[uniffi::export]
+pub fn uac2_get_rate_range_request(
+    info: UsbDacInfo,
+    length: u16,
+) -> Result<UsbControlRequest, PlayerError> {
+    crate::usb::control::get_rate_range_request(&info, length)
+}
+
+#[uniffi::export]
+pub fn uac2_get_current_rate_request(info: UsbDacInfo) -> Result<UsbControlRequest, PlayerError> {
+    crate::usb::control::get_current_rate_request(&info)
+}
+
+#[uniffi::export]
+pub fn uac2_range_response_length(first_bytes: Vec<u8>) -> Result<u16, PlayerError> {
+    crate::usb::control::range_response_length(&first_bytes)
+}
+
+#[uniffi::export]
+pub fn uac2_parse_rate_ranges(bytes: Vec<u8>) -> Result<Vec<RateRange>, PlayerError> {
+    crate::usb::control::parse_rate_ranges(&bytes)
+}
+
+#[uniffi::export]
+pub fn uac2_parse_current_rate(bytes: Vec<u8>) -> Result<u32, PlayerError> {
+    crate::usb::control::parse_current_rate(&bytes)
+}
+
+/// The common rates (44.1 .. 768 kHz) that these ranges allow.
+#[uniffi::export]
+pub fn standard_rates_in(ranges: Vec<RateRange>) -> Vec<u32> {
+    crate::usb::control::standard_rates_in(&ranges)
+}
+
+/// Play a short, quiet test tone (1 kHz, -30 dBFS) straight to a USB DAC.
+/// Kotlin must already have claimed the DAC's audio interfaces (forcing Android's
+/// audio driver off) and passes the connection's file descriptor. Blocking: call
+/// it from a background thread. Returns a report.
+#[uniffi::export]
+pub fn usb_play_test_tone(
+    fd: i32,
+    raw_descriptors: Vec<u8>,
+    sample_rate: u32,
+    bit_depth: u8,
+    seconds: u8,
+    use_feedback: bool,
+) -> Result<String, PlayerError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        crate::usb::usbfs::play_test_tone(
+            fd,
+            &raw_descriptors,
+            sample_rate,
+            bit_depth,
+            seconds,
+            use_feedback,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (
+            fd,
+            raw_descriptors,
+            sample_rate,
+            bit_depth,
+            seconds,
+            use_feedback,
+        );
+        Err(PlayerError::UsbHardware {
+            msg: "direct USB audio needs Linux or Android".into(),
+        })
+    }
+}
+
+#[uniffi::export]
+pub fn uac2_get_volume_range_request(
+    info: UsbDacInfo,
+    channel: u8,
+    length: u16,
+) -> Result<UsbControlRequest, PlayerError> {
+    crate::usb::control::get_volume_range_request(&info, channel, length)
+}
+
+#[uniffi::export]
+pub fn uac2_get_volume_request(
+    info: UsbDacInfo,
+    channel: u8,
+) -> Result<UsbControlRequest, PlayerError> {
+    crate::usb::control::get_volume_request(&info, channel)
+}
+
+#[uniffi::export]
+pub fn uac2_volume_range_response_length(first_bytes: Vec<u8>) -> Result<u16, PlayerError> {
+    crate::usb::control::volume_range_response_length(&first_bytes)
+}
+
+#[uniffi::export]
+pub fn uac2_parse_volume_ranges(bytes: Vec<u8>) -> Result<Vec<VolumeRange>, PlayerError> {
+    crate::usb::control::parse_volume_ranges(&bytes)
+}
+
+#[uniffi::export]
+pub fn uac2_parse_volume_db(bytes: Vec<u8>) -> Result<f32, PlayerError> {
+    crate::usb::control::parse_volume_db(&bytes)
+}
+
+#[uniffi::export]
+pub fn uac2_db_to_raw_q8(gain_db: f32) -> i16 {
+    crate::usb::control::db_to_raw_q8(gain_db)
+}
+
+#[uniffi::export]
+pub fn usb_set_hardware_volume(
+    fd: i32,
+    raw_descriptors: Vec<u8>,
+    gain_db: f32,
+) -> Result<(), PlayerError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        crate::usb::usbfs::set_hardware_volume(fd, &raw_descriptors, gain_db)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (fd, raw_descriptors, gain_db);
+        Err(PlayerError::UsbHardware {
+            msg: "direct USB audio needs Linux or Android".into(),
+        })
+    }
+}
+
+#[uniffi::export]
+pub fn usb_set_hardware_mute(
+    fd: i32,
+    raw_descriptors: Vec<u8>,
+    muted: bool,
+) -> Result<(), PlayerError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        crate::usb::usbfs::set_hardware_mute(fd, &raw_descriptors, muted)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (fd, raw_descriptors, muted);
+        Err(PlayerError::UsbHardware {
+            msg: "direct USB audio needs Linux or Android".into(),
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct UsbStreamStats {
+    pub urbs_submitted: u64,
+    pub urbs_completed: u64,
+    pub frames_sent: u64,
+    pub bytes_sent: u64,
+    pub packet_errors: u64,
+    pub feedback_count: u64,
+    pub feedback_last: Option<u32>,
+    pub max_gap_us: u64,
+    pub late_completions: u64,
+    pub underruns: u32,
+}
+
+#[derive(uniffi::Object)]
+pub struct UsbPcmStream {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    inner: Mutex<Option<crate::usb::usbfs::UsbPcmStreamHandle>>,
+}
+
+#[uniffi::export]
+pub fn start_usb_pcm_stream(
+    fd: i32,
+    raw_descriptors: Vec<u8>,
+    sample_rate: u32,
+    bit_depth: u8,
+    channels: u8,
+    use_feedback: bool,
+) -> Result<std::sync::Arc<UsbPcmStream>, PlayerError> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let handle = crate::usb::usbfs::start_pcm_stream(
+            fd,
+            &raw_descriptors,
+            sample_rate,
+            bit_depth,
+            channels,
+            use_feedback,
+        )?;
+        Ok(std::sync::Arc::new(UsbPcmStream {
+            inner: Mutex::new(Some(handle)),
+        }))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (
+            fd,
+            raw_descriptors,
+            sample_rate,
+            bit_depth,
+            channels,
+            use_feedback,
+        );
+        Err(PlayerError::UsbHardware {
+            msg: "direct USB audio needs Linux or Android".into(),
+        })
+    }
+}
+
+#[uniffi::export]
+impl UsbPcmStream {
+    pub fn push_pcm_i32(&self, interleaved_msb_i32: Vec<i32>) -> u32 {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            if let Some(h) = self.inner.lock().unwrap().as_ref() {
+                return h.push_pcm_i32(&interleaved_msb_i32) as u32;
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = interleaved_msb_i32;
+        0
+    }
+
+    pub fn mark_eof(&self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(h) = self.inner.lock().unwrap().as_ref() {
+            h.mark_eof();
+        }
+    }
+
+    pub fn stop(&self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(h) = self.inner.lock().unwrap().as_ref() {
+            h.stop();
+        }
+    }
+
+    pub fn buffered_ms(&self) -> u32 {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            if let Some(h) = self.inner.lock().unwrap().as_ref() {
+                return h.buffered_ms();
+            }
+        }
+        0
+    }
+
+    pub fn underruns(&self) -> u32 {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            if let Some(h) = self.inner.lock().unwrap().as_ref() {
+                return h.underruns();
+            }
+        }
+        0
+    }
+
+    pub fn finish_stats(&self) -> Result<UsbStreamStats, PlayerError> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let handle = self.inner.lock().unwrap().take();
+            match handle {
+                Some(h) => {
+                    let (stats, underruns) = h.finish()?;
+                    Ok(UsbStreamStats {
+                        urbs_submitted: stats.urbs_submitted,
+                        urbs_completed: stats.urbs_completed,
+                        frames_sent: stats.frames_sent,
+                        bytes_sent: stats.bytes_sent,
+                        packet_errors: stats.packet_errors,
+                        feedback_count: stats.feedback_count,
+                        feedback_last: stats.feedback_last,
+                        max_gap_us: stats.max_gap_us,
+                        late_completions: stats.late_completions,
+                        underruns,
+                    })
+                }
+                None => Ok(UsbStreamStats::default()),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        Ok(UsbStreamStats::default())
+    }
+}
+
+// ---------------------------------------------------------------------
+// Player handle (P0: only the fidelity plumbing is real)
+// ---------------------------------------------------------------------
+
+#[derive(Default)]
+struct Inner {
+    observer: Option<Box<dyn PlaybackObserver>>,
+    source: Option<TrackSource>,
+    source_format: Option<AudioFormat>,
+    facts: Option<OutputFacts>,
+    last_status: Option<OutputStatus>,
+    eq: Option<PeqPreset>,
+    dither_active: bool,
+    dsd_decimating: bool,
+    automix_active: bool,
+}
+
+#[derive(uniffi::Object)]
+pub struct Player {
+    inner: Mutex<Inner>,
+}
+
+#[uniffi::export]
+impl Player {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Player {
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+
+    /// Kotlin registers exactly one observer.
+    pub fn set_observer(&self, observer: Box<dyn PlaybackObserver>) {
+        self.inner.lock().unwrap().observer = Some(observer);
+    }
+
+    /// Kotlin reports what Android actually did. Rust recomputes the label.
+    pub fn report_output_facts(&self, facts: OutputFacts) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.facts = Some(facts);
+        Self::recompute(&mut inner);
+    }
+
+    /// Tell the engine what is about to play (P0: no audio yet).
+    pub fn load_source(&self, source: TrackSource, format: AudioFormat) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.source = Some(source);
+        inner.source_format = Some(format);
+        Self::recompute(&mut inner);
+    }
+
+    /// Turn the parametric EQ on (Some) or off (None). While it changes the
+    /// audio, the label can never be BitPerfect.
+    pub fn set_eq(&self, preset: Option<PeqPreset>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.eq = preset;
+        Self::recompute(&mut inner);
+    }
+
+    /// Mark software TPDF dither active (forces Processing).
+    pub fn set_dither_active(&self, active: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.dither_active = active;
+        Self::recompute(&mut inner);
+    }
+
+    /// Mark software DSD-to-PCM decimation active (forces Processing).
+    pub fn set_dsd_decimating(&self, active: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.dsd_decimating = active;
+        Self::recompute(&mut inner);
+    }
+
+    /// Mark dual-deck MixxIt! summing/resampling active (forces Processing in `fidelity.rs`).
+    pub fn set_automix_active(&self, active: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.automix_active = active;
+        Self::recompute(&mut inner);
+    }
+
+    pub fn clear_source(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.source = None;
+        inner.source_format = None;
+        inner.dsd_decimating = false;
+        Self::recompute(&mut inner);
+    }
+
+    /// The current label (also pushed through the observer on change).
+    pub fn current_status(&self) -> OutputStatus {
+        let inner = self.inner.lock().unwrap();
+        fidelity::compute(
+            inner.source.as_ref(),
+            inner.source_format.as_ref(),
+            inner.facts.as_ref(),
+            Self::dsp_active(&inner),
+        )
+    }
+
+    /// P0 smoke test: makes Rust call back into Kotlin.
+    pub fn emit_test_events(&self) {
+        let inner = self.inner.lock().unwrap();
+        if let Some(obs) = inner.observer.as_ref() {
+            obs.on_state_changed(PlaybackState::Stopped);
+            obs.on_output_status_changed(OutputStatus::Idle);
+        }
+    }
+}
+
+impl Player {
+    /// True if any of OUR software is altering the samples.
+    fn dsp_active(inner: &Inner) -> bool {
+        inner.dither_active
+            || inner.dsd_decimating
+            || inner.automix_active
+            || inner
+                .eq
+                .as_ref()
+                .is_some_and(crate::dsp::peq::changes_audio)
+    }
+
+    fn recompute(inner: &mut Inner) {
+        let status = fidelity::compute(
+            inner.source.as_ref(),
+            inner.source_format.as_ref(),
+            inner.facts.as_ref(),
+            Self::dsp_active(inner),
+        );
+        if inner.last_status != Some(status) {
+            inner.last_status = Some(status);
+            if let Some(obs) = inner.observer.as_ref() {
+                obs.on_output_status_changed(status);
+            }
+        }
+    }
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    struct Recorder(Arc<StdMutex<Vec<OutputStatus>>>);
+    impl PlaybackObserver for Recorder {
+        fn on_state_changed(&self, _: PlaybackState) {}
+        fn on_track_ended(&self) {}
+        fn on_output_status_changed(&self, s: OutputStatus) {
+            self.0.lock().unwrap().push(s);
+        }
+        fn on_stream_stats(&self, _: u32, _: u32) {}
+        fn on_error(&self, _: String) {}
+    }
+
+    fn fmt() -> AudioFormat {
+        AudioFormat {
+            sample_rate: 96_000,
+            bit_depth: 24,
+            channels: 2,
+        }
+    }
+
+    fn good_facts() -> OutputFacts {
+        OutputFacts {
+            device_id: 1,
+            device_type: OutputDeviceType::UsbDac,
+            mixer_behavior_granted: MixerBehavior::BitPerfect,
+            actual_format: Some(fmt()),
+            effects_active: false,
+            volume_mode: VolumeMode::Hardware,
+            verification: Verification::Verified,
+        }
+    }
+
+    fn preset() -> PeqPreset {
+        crate::dsp::peq::parse_text("t", "Filter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1\n").unwrap()
+    }
+
+    #[test]
+    fn enabling_eq_demotes_bit_perfect_and_disabling_restores_it() {
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let p = Player::new();
+        p.set_observer(Box::new(Recorder(log.clone())));
+        p.load_source(
+            TrackSource::LocalFile {
+                path: "a.flac".into(),
+                codec: LocalCodec::Flac,
+            },
+            fmt(),
+        );
+        p.report_output_facts(good_facts());
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+
+        p.set_eq(Some(preset()));
+        assert_eq!(p.current_status(), OutputStatus::Processing);
+
+        p.set_eq(None);
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                OutputStatus::Processing, // source loaded, no facts yet
+                OutputStatus::BitPerfect, // verified facts arrive
+                OutputStatus::Processing, // EQ switched on
+                OutputStatus::BitPerfect, // EQ switched off
+            ]
+        );
+    }
+
+    #[test]
+    fn a_flat_eq_does_not_demote() {
+        let p = Player::new();
+        p.load_source(
+            TrackSource::LocalFile {
+                path: "a.flac".into(),
+                codec: LocalCodec::Flac,
+            },
+            fmt(),
+        );
+        p.report_output_facts(good_facts());
+        let flat =
+            crate::dsp::peq::parse_text("t", "Filter 1: ON PK Fc 1000 Hz Gain 0 dB Q 1\n").unwrap();
+        p.set_eq(Some(flat));
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+    }
+
+    #[test]
+    fn parse_export_round_trip_through_api() {
+        let preset = parse_peq_text(
+            "n".into(),
+            "Preamp: -3 dB\nFilter 1: ON PK Fc 500 Hz Gain 2 dB Q 1\n".into(),
+        )
+        .unwrap();
+        let text = export_peq_text(preset.clone());
+        assert_eq!(parse_peq_text("n".into(), text).unwrap(), preset);
+        assert!(matches!(
+            parse_peq_text("n".into(), "garbage".into()),
+            Err(PlayerError::InvalidPreset { .. })
+        ));
+    }
+
+    #[test]
+    fn dsd_decimating_demotes_bit_perfect_to_processing() {
+        let p = Player::new();
+        let dsd_src = AudioFormat {
+            sample_rate: 2_822_400,
+            bit_depth: 1,
+            channels: 2,
+        };
+        let dop_actual = AudioFormat {
+            sample_rate: 176_400,
+            bit_depth: 24,
+            channels: 2,
+        };
+        p.load_source(
+            TrackSource::LocalFile {
+                path: "sacd.dsf".into(),
+                codec: LocalCodec::Dsf,
+            },
+            dsd_src,
+        );
+        let mut facts = good_facts();
+        facts.actual_format = Some(dop_actual);
+        p.report_output_facts(facts);
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+
+        p.set_dsd_decimating(true);
+        assert_eq!(p.current_status(), OutputStatus::Processing);
+
+        p.set_dsd_decimating(false);
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+    }
+
+    #[test]
+    fn dither_active_demotes_bit_perfect_and_disabling_restores_it() {
+        let p = Player::new();
+        p.load_source(
+            TrackSource::LocalFile {
+                path: "a.flac".into(),
+                codec: LocalCodec::Flac,
+            },
+            fmt(),
+        );
+        p.report_output_facts(good_facts());
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+
+        p.set_dither_active(true);
+        assert_eq!(p.current_status(), OutputStatus::Processing);
+
+        p.set_dither_active(false);
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+    }
+
+    #[test]
+    fn automix_active_demotes_bit_perfect_and_handoff_restores_it() {
+        let p = Player::new();
+        p.load_source(
+            TrackSource::LocalFile {
+                path: "a.flac".into(),
+                codec: LocalCodec::Flac,
+            },
+            fmt(),
+        );
+        p.report_output_facts(good_facts());
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+
+        p.set_automix_active(true);
+        assert_eq!(p.current_status(), OutputStatus::Processing);
+
+        // Same-rate handoff or STRICT_NATIVE_RELOCK clears automix flag.
+        p.set_automix_active(false);
+        assert_eq!(p.current_status(), OutputStatus::BitPerfect);
+
+        // Lossy sources stay Lossy regardless of automix flag.
+        p.load_source(
+            TrackSource::LocalFile {
+                path: "b.mp3".into(),
+                codec: LocalCodec::Mp3,
+            },
+            fmt(),
+        );
+        p.set_automix_active(true);
+        assert_eq!(p.current_status(), OutputStatus::Lossy);
+    }
+
+    #[test]
+    fn bpa1_session_decodes_and_buffers_exact_pcm() {
+        let fmt = AudioFormat {
+            sample_rate: 48_000,
+            bit_depth: 16,
+            channels: 2,
+        };
+        let session = Bpa1StreamSession::new(fmt, 100, 300);
+        let samples: Vec<i32> = (0..5760)
+            .map(|i| crate::usb::pcm::justify((i % 200) - 100, 16))
+            .collect();
+        let mut payload = Vec::new();
+        assert!(crate::usb::pcm::pack(&samples, 2, &mut payload));
+        let hdr = crate::stream::bpa1::Bpa1Header {
+            sample_rate: 48_000,
+            bit_depth: 16,
+            channels: 2,
+            payload_bytes: payload.len() as u16,
+            sequence: 1,
+        };
+        let mut frame = Vec::from(hdr.encode().unwrap());
+        frame.extend_from_slice(&payload);
+
+        let decoded = bpa1_decode_audio_frame(frame.clone()).unwrap();
+        assert_eq!(decoded.header.sequence, 1);
+        assert_eq!(decoded.samples_msb_i32, samples);
+
+        let accepted = session.push_frame_bytes(frame).unwrap();
+        assert_eq!(accepted as usize, samples.len());
+        assert!(session.is_primed());
+        let stats = session.buffer_stats();
+        assert_eq!(stats.buffered_ms, 60);
+        assert_eq!(stats.target_ms, session.target_ms());
+        assert_eq!(stats.underruns, 0);
+        assert_eq!(stats.free_bytes, session.free_bytes());
+        let bytes = session.drain_pcm_bytes(5760);
+        assert_eq!(crate::usb::pcm::unpack(&bytes, 4).unwrap(), samples);
+    }
+}
+
+/// Decoded 16-byte locked BPA1 v1 frame header exposed over UniFFI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct Bpa1FrameHeader {
+    pub sample_rate: u32,
+    pub bit_depth: u8,
+    pub channels: u8,
+    pub payload_bytes: u16,
+    pub sequence: u32,
+}
+
+/// Validated BPA1 audio frame unpacked to MSB-justified `i32` interleaved PCM samples.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Bpa1DecodedFrame {
+    pub header: Bpa1FrameHeader,
+    pub samples_msb_i32: Vec<i32>,
+}
+
+/// Decode and validate one complete BPA1 v1 frame (`[16B header][LE PCM payload]`).
+#[uniffi::export]
+pub fn bpa1_decode_audio_frame(frame_bytes: Vec<u8>) -> Result<Bpa1DecodedFrame, PlayerError> {
+    let (hdr, samples) = crate::stream::bpa1::decode_audio_frame(&frame_bytes)
+        .map_err(|msg| PlayerError::Decode { msg: msg.into() })?;
+    Ok(Bpa1DecodedFrame {
+        header: Bpa1FrameHeader {
+            sample_rate: hdr.sample_rate,
+            bit_depth: hdr.bit_depth,
+            channels: hdr.channels,
+            payload_bytes: hdr.payload_bytes,
+            sequence: hdr.sequence,
+        },
+        samples_msb_i32: samples,
+    })
+}
+
+/// Pull one native, frame-aligned BPA1 packet at a time from a borrowed local descriptor.
+#[derive(uniffi::Object)]
+pub struct Bpa1FileSource {
+    inner: Mutex<crate::local::PacketSource>,
+}
+
+#[uniffi::export]
+impl Bpa1FileSource {
+    #[uniffi::constructor]
+    pub fn new(input_fd: i32) -> Result<Self, PlayerError> {
+        Ok(Self {
+            inner: Mutex::new(crate::local::PacketSource::open(input_fd)?),
+        })
+    }
+    pub fn format(&self) -> AudioFormat {
+        self.inner.lock().unwrap().format()
+    }
+    pub fn skip_frames(&self, frames: u64) -> Result<u64, PlayerError> {
+        self.inner.lock().unwrap().skip_frames(frames)
+    }
+    pub fn next_packet(&self, max_bytes: u32) -> Result<Option<Vec<u8>>, PlayerError> {
+        self.inner.lock().unwrap().next_packet(max_bytes)
+    }
+}
+
+/// One coherent receiver report per UniFFI call, even while output drains.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct ReceiverBufferStats {
+    pub buffered_ms: u32,
+    pub target_ms: u32,
+    pub underruns: u32,
+    pub free_bytes: u32,
+}
+
+/// Receiver-clock-mastered BPA1 ring buffer session backed by `stream::bpa1::ReceiverRingBuffer`.
+#[derive(uniffi::Object)]
+pub struct Bpa1StreamSession {
+    inner: Mutex<crate::stream::bpa1::ReceiverRingBuffer>,
+}
+
+#[uniffi::export]
+impl Bpa1StreamSession {
+    #[uniffi::constructor]
+    pub fn new(format: AudioFormat, target_ms: u32, capacity_ms: u32) -> Self {
+        Self {
+            inner: Mutex::new(crate::stream::bpa1::ReceiverRingBuffer::new(
+                format,
+                target_ms,
+                capacity_ms,
+            )),
+        }
+    }
+
+    pub fn push_frame_bytes(&self, frame_bytes: Vec<u8>) -> Result<u32, PlayerError> {
+        let (hdr, samples) = crate::stream::bpa1::decode_audio_frame(&frame_bytes)
+            .map_err(|msg| PlayerError::Decode { msg: msg.into() })?;
+        let mut ring = self.inner.lock().unwrap();
+        let accepted = ring
+            .push_frame(&hdr, &samples)
+            .map_err(|msg| PlayerError::Decode { msg: msg.into() })?;
+        Ok(accepted as u32)
+    }
+
+    pub fn finish_input(&self) {
+        self.inner.lock().unwrap().finish_input();
+    }
+
+    /// UniFFI lowers bytes as one buffer, avoiding a boxed Kotlin integer per sample.
+    pub fn drain_pcm_bytes(&self, max_samples: u32) -> Vec<u8> {
+        let samples = self.drain_samples(max_samples);
+        let mut bytes = Vec::with_capacity(samples.len() * 4);
+        crate::usb::pcm::pack(&samples, 4, &mut bytes);
+        bytes
+    }
+
+    pub fn drain_samples(&self, max_samples: u32) -> Vec<i32> {
+        self.inner
+            .lock()
+            .unwrap()
+            .drain_samples(max_samples as usize)
+    }
+
+    pub fn buffered_ms(&self) -> u32 {
+        self.inner.lock().unwrap().buffered_ms()
+    }
+
+    pub fn target_ms(&self) -> u32 {
+        self.inner.lock().unwrap().target_ms()
+    }
+
+    pub fn buffer_stats(&self) -> ReceiverBufferStats {
+        let ring = self.inner.lock().unwrap();
+        ReceiverBufferStats {
+            buffered_ms: ring.buffered_ms(),
+            target_ms: ring.target_ms(),
+            underruns: ring.underruns(),
+            free_bytes: ring.free_bytes(),
+        }
+    }
+
+    pub fn free_bytes(&self) -> u32 {
+        self.inner.lock().unwrap().free_bytes()
+    }
+
+    pub fn underruns(&self) -> u32 {
+        self.inner.lock().unwrap().underruns()
+    }
+
+    pub fn sequence_gaps(&self) -> u32 {
+        self.inner.lock().unwrap().sequence_gaps()
+    }
+
+    pub fn is_primed(&self) -> bool {
+        self.inner.lock().unwrap().is_primed()
+    }
+
+    pub fn reset(&self, starting_sequence: Option<u32>) {
+        self.inner.lock().unwrap().reset(starting_sequence);
+    }
+}
+
+/// One cancellable playback session owned by the hardware probe.
+#[derive(uniffi::Object, Default)]
+pub struct LocalCheck {
+    pub(crate) stop: std::sync::atomic::AtomicBool,
+}
+#[uniffi::export]
+impl LocalCheck {
+    #[uniffi::constructor]
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::default())
+    }
+    pub fn cancel(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+    }
+    /// Caller keeps the input descriptor and claimed USB connection open until this returns.
+    pub fn play_file(
+        &self,
+        input_fd: i32,
+        fd: i32,
+        descriptors: Vec<u8>,
+    ) -> Result<String, PlayerError> {
+        crate::local::play(self, input_fd, fd, descriptors)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod direct_dsd;
+
+mod dsd_filter;
+
+// ---------------------------------------------------------------------
+// Web Module Sandbox & URL Guard (deterministic across Rust & Kotlin)
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ModuleBlockCode {
+    None,
+    InvalidUrl,
+    UnsupportedScheme,
+    HttpsRequired,
+    HttpsDowngrade,
+    SsrfBlocked,
+    HostNotAllowlisted,
+    CrossOriginBodyRefused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WebModuleResourcesParsed {
+    pub search: Option<String>,
+    pub stream: Option<String>,
+    pub lyrics: Option<String>,
+    pub metadata: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WebModuleManifestParsed {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub origin_host: String,
+    pub resources: WebModuleResourcesParsed,
+    pub has_declared_domains: bool,
+    pub domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModuleSandboxPolicy {
+    pub origin_host: String,
+    pub has_declared_domains: bool,
+    pub declared_domains: Vec<String>,
+    pub user_approved_hosts: Vec<String>,
+    pub allow_local_http: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModuleUrlDecision {
+    pub allowed: bool,
+    pub scheme: String,
+    pub host: String,
+    pub path: String,
+    pub effective_port: u16,
+    pub block_code: ModuleBlockCode,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModuleRedirectRequest {
+    pub policy: ModuleSandboxPolicy,
+    pub original_url: String,
+    pub status_code: u16,
+    pub location_header: String,
+    pub original_method: String,
+    pub has_request_body: bool,
+    pub header_names: Vec<String>,
+    pub resolved_target_ips: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModuleRedirectDecision {
+    pub allowed: bool,
+    pub resolved_url: String,
+    pub host: String,
+    pub path: String,
+    pub cross_origin: bool,
+    pub next_method: String,
+    pub drop_request_body: bool,
+    pub retained_headers: Vec<String>,
+    pub block_code: ModuleBlockCode,
+    pub reason: String,
+}
+
+#[uniffi::export]
+pub fn validate_module_declared_domain(domain: String) -> Result<String, PlayerError> {
+    crate::module_sandbox::validate_declared_domain(&domain)
+        .map_err(|msg| PlayerError::Extractor { msg })
+}
+
+#[uniffi::export]
+pub fn parse_web_module_manifest(
+    manifest_json: String,
+    origin_url: String,
+) -> Result<WebModuleManifestParsed, PlayerError> {
+    crate::module_sandbox::parse_and_validate_manifest(&manifest_json, &origin_url)
+        .map_err(|msg| PlayerError::Extractor { msg })
+}
+
+#[uniffi::export]
+pub fn evaluate_module_url_guard(
+    policy: ModuleSandboxPolicy,
+    target_url: String,
+    resolved_ips: Vec<String>,
+    is_redirect_from_https: bool,
+) -> ModuleUrlDecision {
+    crate::module_sandbox::evaluate_module_url(
+        &policy,
+        &target_url,
+        &resolved_ips,
+        is_redirect_from_https,
+    )
+}
+
+#[uniffi::export]
+pub fn evaluate_module_redirect_guard(req: ModuleRedirectRequest) -> ModuleRedirectDecision {
+    crate::module_sandbox::evaluate_redirect(&req)
+}
+
+#[derive(uniffi::Record)]
+pub struct TrackTags {
+    pub lyrics: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub seconds: u64,
+    pub sample_rate: u32,
+    pub bits: u8,
+}
+
+/// Caller keeps the freshly opened document descriptor alive until return.
+#[uniffi::export]
+pub fn inspect_music(fd: i32) -> Option<TrackTags> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if copy < 0 {
+            return None;
+        }
+        // SAFETY: fcntl returned a new owned descriptor.
+        let file = unsafe { std::fs::File::from_raw_fd(copy) };
+        crate::library::read(file)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        None
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct TagEdit {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub cover: Option<Vec<u8>>,
+}
+
+/// Only pass a private, disposable copy. Never write the user's source.
+#[uniffi::export]
+pub fn tag_copy(path: String, edit: TagEdit) -> Result<(), PlayerError> {
+    crate::library::write_copy(&path, edit).map_err(|msg| PlayerError::Io { msg })
+}
+
+#[derive(uniffi::Record, Debug, PartialEq)]
+pub struct LyricLine {
+    pub ms: u64,
+    pub text: String,
+}
+#[uniffi::export]
+pub fn parse_lrc(text: String) -> Vec<LyricLine> {
+    crate::library::parse_lrc(&text)
+}
+
+#[derive(Debug, serde::Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct SourceTrack {
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    pub url: String,
+}
+
+#[derive(Debug, serde::Deserialize, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct SourceCatalog {
+    pub version: u32,
+    pub name: String,
+    pub tracks: Vec<SourceTrack>,
+}
+
+#[uniffi::export]
+pub fn parse_source_catalog(text: String) -> Result<SourceCatalog, PlayerError> {
+    crate::byos::parse(&text).map_err(|msg| PlayerError::Network { msg: msg.into() })
+}
+
+/// Independently decodable stereo IMA blocks for the paired RFCOMM link.
+#[uniffi::export]
+pub fn bt_pack(pcm: Vec<u8>, bits: u16, divisor: u8) -> Result<Vec<u8>, PlayerError> {
+    crate::bt::pack(&pcm, bits, divisor)
+}
+
+#[uniffi::export]
+pub fn bt_unpack(block: Vec<u8>) -> Result<Vec<u8>, PlayerError> {
+    crate::bt::unpack(&block)
+}
+
+/// Adapt Android decoder output for the player-only remote PCM route.
+#[uniffi::export]
+pub fn player_stereo(pcm: Vec<u8>, width: u8, channels: u8) -> Result<Vec<u8>, PlayerError> {
+    crate::remote::stereo(&pcm, width, channels)
+}
+
+/// A per-track rate converter and optional Opus encoder for remote playback.
+#[derive(uniffi::Object)]
+pub struct LinkEncoder(Mutex<crate::link::Encoder>);
+
+#[uniffi::export]
+impl LinkEncoder {
+    #[uniffi::constructor]
+    pub fn new(input: u32, bits: u16, output: u32, kbps: u32) -> Result<Self, PlayerError> {
+        Ok(Self(Mutex::new(crate::link::Encoder::new(
+            input, bits, output, kbps,
+        )?)))
+    }
+
+    pub fn push(&self, bytes: Vec<u8>, end: bool) -> Result<Vec<Vec<u8>>, PlayerError> {
+        self.0.lock().unwrap().push(&bytes, end)
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct LinkDecoder(Mutex<opus::Decoder>);
+
+#[uniffi::export]
+impl LinkDecoder {
+    #[uniffi::constructor]
+    pub fn new() -> Result<Self, PlayerError> {
+        Ok(Self(Mutex::new(crate::link::decoder()?)))
+    }
+
+    pub fn decode(&self, packet: Vec<u8>) -> Result<Vec<u8>, PlayerError> {
+        crate::link::decode(&mut self.0.lock().unwrap(), &packet)
+    }
+}
+
+// ---------------------------------------------------------------------
+// Authentic deterministic osu!-style beatmap generator & auto-play simulation
+// (Strictly read-only analysis; never modifies PCM/DSD output or fidelity.rs)
+// ---------------------------------------------------------------------
+
+#[derive(uniffi::Object)]
+pub struct BeatmapEngine(crate::beatmap::CompiledBeatmap);
+
+#[uniffi::export]
+impl BeatmapEngine {
+    #[uniffi::constructor]
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_pcm(
+        track_key: String,
+        samples_mono: Vec<f32>,
+        sample_rate: u32,
+        fallback_bpm: f32,
+        duration_ms: u64,
+        approach_rate: f32,
+        circle_size: f32,
+        density_scale: f32,
+    ) -> Self {
+        let profile =
+            crate::beatmap::analyze_audio(&samples_mono, sample_rate, fallback_bpm, duration_ms);
+        let fingerprint = samples_mono
+            .iter()
+            .step_by((samples_mono.len() / 64).max(1))
+            .fold(0u64, |acc, s| {
+                acc.wrapping_mul(31).wrapping_add(s.to_bits() as u64)
+            });
+        Self(crate::beatmap::generate_beatmap(
+            &track_key,
+            &profile,
+            fingerprint,
+            approach_rate,
+            circle_size,
+            density_scale,
+        ))
+    }
+
+    pub fn compiled(&self) -> crate::beatmap::CompiledBeatmap {
+        self.0.clone()
+    }
+
+    pub fn frame_state(
+        &self,
+        playback_position_ms: u64,
+        visual_offset_ms: i32,
+    ) -> crate::beatmap::BeatmapFrameState {
+        crate::beatmap::evaluate_frame_state(&self.0, playback_position_ms, visual_offset_ms)
+    }
+}
+
+#[uniffi::export]
+pub fn analyze_beatmap_audio(
+    samples_mono: Vec<f32>,
+    sample_rate: u32,
+    fallback_bpm: f32,
+    duration_ms: u64,
+) -> crate::beatmap::AudioAnalysisProfile {
+    crate::beatmap::analyze_audio(&samples_mono, sample_rate, fallback_bpm, duration_ms)
+}
+
+#[uniffi::export]
+pub fn generate_compiled_beatmap(
+    track_key: String,
+    analysis: crate::beatmap::AudioAnalysisProfile,
+    audio_fingerprint: u64,
+    approach_rate: f32,
+    circle_size: f32,
+    density_scale: f32,
+) -> crate::beatmap::CompiledBeatmap {
+    crate::beatmap::generate_beatmap(
+        &track_key,
+        &analysis,
+        audio_fingerprint,
+        approach_rate,
+        circle_size,
+        density_scale,
+    )
+}
+
+// ---------------------------------------------------------------------
+// Seamless Quality Upgrade / Pidazz It! waveform verification & alignment
+// (Strictly read-only analysis; never modifies PCM/DSD output or fidelity.rs)
+// ---------------------------------------------------------------------
+
+#[uniffi::export]
+pub fn verify_quality_upgrade_alignment(
+    reference_mono: Vec<f32>,
+    candidate_mono: Vec<f32>,
+    sample_rate: u32,
+    max_lag_samples: u32,
+    min_confidence: f32,
+) -> crate::quality_upgrade::AlignmentVerification {
+    crate::quality_upgrade::verify_and_align_waveforms(
+        &reference_mono,
+        &candidate_mono,
+        sample_rate,
+        max_lag_samples,
+        min_confidence,
+    )
+}
+
+// ---------------------------------------------------------------------
+// On-device multi-language Smart Lyric Sync (16 kHz mono f32 isolated path)
+// ---------------------------------------------------------------------
+
+#[uniffi::export]
+pub fn smart_lyric_model_catalog() -> Vec<crate::lyric_sync::LyricModelSpec> {
+    crate::lyric_sync::model_catalog()
+}
+
+#[uniffi::export]
+pub fn smart_lyric_required_models(selected_model_ids: Vec<String>) -> Vec<String> {
+    crate::lyric_sync::resolve_required_models(&selected_model_ids)
+}
+
+#[uniffi::export]
+pub fn smart_lyric_route_line(
+    line: String,
+    installed_model_ids: Vec<String>,
+) -> crate::lyric_sync::RouteDecision {
+    crate::lyric_sync::route_lyric_line(&line, &installed_model_ids)
+}
+
+#[uniffi::export]
+pub fn smart_lyric_segment_vocals(pcm_16k_mono: Vec<f32>) -> Vec<crate::lyric_sync::VocalSegment> {
+    crate::lyric_sync::segment_vocals_16k(&pcm_16k_mono)
+}
+
+#[uniffi::export]
+pub fn smart_lyric_format_timestamp(ms: u64) -> String {
+    crate::lyric_sync::format_lrc_timestamp(ms)
+}
+
+#[uniffi::export]
+pub fn smart_lyric_backends_status() -> String {
+    crate::lyric_sync::native_backends_status()
+}
+
+#[uniffi::export]
+pub fn smart_lyric_align_plain_lyrics(
+    plain_lines: Vec<String>,
+    pcm_16k_mono: Vec<f32>,
+    installed_model_ids: Vec<String>,
+    callback: Box<dyn crate::lyric_sync::LyricProgressCallback>,
+) -> Vec<crate::lyric_sync::SyncedLyricLine> {
+    let segments = crate::lyric_sync::segment_vocals_16k(&pcm_16k_mono);
+    let mut pool = crate::lyric_sync::LruSessionPool::new(2);
+    let mut results = Vec::with_capacity(plain_lines.len());
+    let total = plain_lines.len().max(1) as f32;
+    for (idx, line) in plain_lines.into_iter().enumerate() {
+        let decision = crate::lyric_sync::route_lyric_line(&line, &installed_model_ids);
+        let _ = pool.acquire(&decision.model_id);
+        let ts_ms = if let Some(seg) = segments.get(idx) {
+            seg.start_ms
+        } else if let Some(last) = segments.last() {
+            let extra = (idx.saturating_sub(segments.len() - 1) as u64) * 2_800;
+            last.start_ms.saturating_add(extra)
+        } else {
+            (idx as u64) * 3_000
+        };
+        let stamp = crate::lyric_sync::format_lrc_timestamp(ts_ms);
+        let lrc_line = format!("{stamp}{line}");
+        callback.on_progress(ts_ms, lrc_line, (idx + 1) as f32 / total);
+        results.push(crate::lyric_sync::SyncedLyricLine {
+            timestamp_ms: ts_ms,
+            text: line,
+            language_pack: decision.language_pack,
+            model_id: decision.model_id,
+        });
+    }
+    results
+}
+
+/// Immutable visual data. Send a single score over FFI instead of allocating
+/// a list of visible objects for every display refresh.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct VisualNote {
+    pub time_ms: i64,
+    pub end_ms: i64,
+    pub period_ms: i64,
+    pub phrase: u32,
+    pub energy: f32,
+    pub kind: u8,
+    pub repeats: u8,
+    pub combo: u32,
+    pub color: u8,
+    pub points: Vec<f32>,
+    pub accents: Vec<f32>,
+}
+
+#[derive(uniffi::Object)]
+pub struct VisualScan {
+    inner: Mutex<crate::visual_scan::Scanner>,
+}
+
+#[uniffi::export]
+impl VisualScan {
+    #[uniffi::constructor]
+    pub fn new(input_fd: i32) -> Result<Self, PlayerError> {
+        Ok(Self {
+            inner: Mutex::new(crate::visual_scan::Scanner::open(input_fd)?),
+        })
+    }
+
+    pub fn scan_batch(&self) -> Result<bool, PlayerError> {
+        self.inner.lock().unwrap().batch()
+    }
+
+    pub fn compile_score(&self, density: f32) -> Vec<VisualNote> {
+        self.inner.lock().unwrap().compile(density)
+    }
+}
+
+#[uniffi::export]
+pub fn live_visual_score(samples: Vec<f32>, density: f32) -> Vec<VisualNote> {
+    crate::visual_scan::live(&samples, density)
+}
+
+/// Decoded stream metadata returned by `RustDecoder`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct DecodedTrackFormat {
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub bit_depth: u16,
+    pub duration_ms: u64,
+}
+
+/// Unified Rust Symphonia PCM decoder for Tier C (managed mixer) local playback.
+#[derive(uniffi::Object)]
+pub struct RustDecoder {
+    inner: Mutex<crate::decode::DecodeSession>,
+}
+
+#[uniffi::export]
+impl RustDecoder {
+    #[uniffi::constructor]
+    pub fn open_fd(input_fd: i32, hint_ext: String) -> Result<Self, PlayerError> {
+        let ext = if hint_ext.is_empty() {
+            None
+        } else {
+            Some(hint_ext.as_str())
+        };
+        Ok(Self {
+            inner: Mutex::new(crate::decode::DecodeSession::open_fd(input_fd, ext)?),
+        })
+    }
+
+    pub fn format(&self) -> DecodedTrackFormat {
+        let f = self.inner.lock().unwrap().format();
+        DecodedTrackFormat {
+            sample_rate: f.sample_rate,
+            channels: f.channels,
+            bit_depth: f.bit_depth,
+            duration_ms: f.duration_ms.unwrap_or(0),
+        }
+    }
+
+    pub fn read_f32(&self, max_frames: u32) -> Result<Vec<f32>, PlayerError> {
+        self.inner.lock().unwrap().read_f32(max_frames as usize)
+    }
+
+    pub fn seek_ms(&self, position_ms: u64) -> Result<u64, PlayerError> {
+        self.inner.lock().unwrap().seek_ms(position_ms)
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.inner.lock().unwrap().position_ms()
+    }
+
+    pub fn is_eof(&self) -> bool {
+        self.inner.lock().unwrap().is_eof()
+    }
+}
+
+// ---------------------------------------------------------------------
+// MixxIt! dual-deck automix, rate policy, WSOLA v2 & phrase snapping
+// (Never sets OutputStatus; `fidelity.rs` remains the sole authority.)
+// ---------------------------------------------------------------------
+
+#[uniffi::export]
+pub fn automix_decide_rate_policy(
+    policy: crate::automix::AutoMixRateMismatchPolicy,
+    deck_a: AudioFormat,
+    deck_b: AudioFormat,
+    exclusive_hardware_sink: bool,
+) -> crate::automix::MixRateDecision {
+    crate::automix::decide_mix_rate_policy(policy, deck_a, deck_b, exclusive_hardware_sink)
+}
+
+#[uniffi::export]
+pub fn automix_snap_to_phrase_ms(
+    target_ms: u64,
+    duration_ms: u64,
+    bpm: f32,
+    first_beat_offset_ms: u64,
+    phrase_bars: u8,
+) -> u64 {
+    crate::automix::snap_outro_to_phrase_ms(
+        target_ms,
+        duration_ms,
+        bpm,
+        first_beat_offset_ms,
+        phrase_bars,
+    )
+}
+
+#[derive(uniffi::Object)]
+pub struct AutomixWsola {
+    inner: Mutex<crate::automix::WsolaStretcher>,
+}
+
+#[uniffi::export]
+impl AutomixWsola {
+    #[uniffi::constructor]
+    pub fn new(sample_rate: u32, channels: u8) -> Self {
+        Self {
+            inner: Mutex::new(crate::automix::WsolaStretcher::new(sample_rate, channels)),
+        }
+    }
+
+    pub fn push_and_stretch(
+        &self,
+        input: Vec<u8>,
+        output_frames: u32,
+        tempo_ratio: f32,
+    ) -> Vec<u8> {
+        let samples: Vec<f32> = input
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect();
+        self.inner
+            .lock()
+            .unwrap()
+            .push_and_stretch(&samples, output_frames as usize, tempo_ratio)
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect()
+    }
+
+    pub fn recommended_input_frames(&self, output_frames: u32, tempo_ratio: f32) -> u32 {
+        self.inner
+            .lock()
+            .unwrap()
+            .recommended_input_frames(output_frames as usize, tempo_ratio) as u32
+    }
+
+    pub fn consumed_source_frames(&self) -> u64 {
+        self.inner.lock().unwrap().consumed_source_frames()
+    }
+
+    pub fn reset(&self) {
+        self.inner.lock().unwrap().reset();
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct AutomixDualDeck {
+    inner: Mutex<crate::automix::DualDeckMixer>,
+}
+
+#[uniffi::export]
+impl AutomixDualDeck {
+    #[uniffi::constructor]
+    pub fn new(sample_rate: u32, channels: u8) -> Self {
+        Self {
+            inner: Mutex::new(crate::automix::DualDeckMixer::new(sample_rate, channels)),
+        }
+    }
+
+    pub fn phase(&self) -> crate::automix::AutoMixPhase {
+        self.inner.lock().unwrap().phase()
+    }
+
+    pub fn set_phase(&self, phase: crate::automix::AutoMixPhase) {
+        self.inner.lock().unwrap().set_phase(phase);
+    }
+
+    pub fn is_forcing_processing(&self) -> bool {
+        self.inner.lock().unwrap().is_forcing_processing()
+    }
+
+    pub fn mix_block(
+        &self,
+        deck_a: Vec<f32>,
+        deck_b: Vec<f32>,
+        progress: f32,
+        bass_swap: bool,
+    ) -> Vec<f32> {
+        self.inner
+            .lock()
+            .unwrap()
+            .mix_block(&deck_a, &deck_b, progress, bass_swap)
+    }
+
+    pub fn reset(&self) {
+        self.inner.lock().unwrap().reset();
+    }
+}
+
+/// Scan an independently opened descriptor on the analysis worker. Rust closes it.
+#[uniffi::export]
+pub fn analyze_mix_edges(fd: i32) -> Option<crate::mix_cues::MixEdges> {
+    crate::mix_cues::analyze_mix_edges(fd)
+}
+
+#[uniffi::export]
+pub fn analyze_stream_intro(bytes: Vec<u8>) -> Option<u64> {
+    crate::mix_cues::stream_intro(bytes)
+}

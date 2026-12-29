@@ -142,6 +142,25 @@ v0.2.6) integrated via:
   - app/src/main/java/com/music/bitchord/playback/audio/bitperfect/usb/**
 
 ================================================================================
+Dazz It! — MIT (Rust audio engine)
+================================================================================
+Source:    https://github.com/androidoreo8/Dazz-It-
+Copyright: Copyright (C) 2026 Dazz It! contributors (see Dazz-It--main/AGENTS.md)
+License:   MIT License (MIT)
+
+Rust audio engine (rust-core/): decoding (Symphonia), direct USB output (usbfs),
+DSD packing/decimation, parametric EQ, BPA1 streaming protocol, and the
+fidelity truth model that decides the bit-perfect OutputStatus label. Copied
+into ReChord's rust-core/ and uniffi-bindgen/ with UniFFI Kotlin bindings
+generated into app/src/generated/kotlin.
+
+Upstream copyright and MIT headers are preserved in each file.
+
+This component is licensed under the MIT License and is incorporated into
+ReChord (GPL-3.0), which is permitted since the MIT License is GPL-compatible.
+ReChord as a whole remains distributed under GNU GPL-3.0.
+
+================================================================================
 Native Audio Libraries & Decoders
 ================================================================================
 See native/third_party/README.md and app/src/main/cpp/dsd/dst/NOTICE.md:

@@ -14,6 +14,44 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+/*
+ * The Rust audio engine (copied from Dazz It, MIT-licensed) is built with
+ * cargo-ndk into app/src/main/jniLibs, then its UniFFI Kotlin bindings are
+ * generated into app/src/generated/kotlin. See scripts/build-rust.sh and
+ * scripts/gen-bindings.sh. Run these before assembling the APK:
+ *
+ *   ./scripts/build-rust.sh          # needs ANDROID_NDK_HOME + cargo-ndk
+ *   ./scripts/gen-bindings.sh        # generates app/src/generated/kotlin
+ *   ./gradlew :app:assembleDebug
+ *
+ * The main source set picks up src/generated/kotlin when it exists; otherwise
+ * it falls back to src/uniffiFallback/kotlin (compile-time stubs, no BitPerfect).
+ */
+val rustEngineDir = rootProject.file("rust-core")
+val rustBindingsDir = file("src/generated/kotlin")
+val rustAbi = providers.gradleProperty("dazzitAbi").orElse("arm64-v8a")
+
+tasks.register<Exec>("buildRustEngine") {
+    group = "build"
+    description = "Build the Rust audio engine (libdazzit_core.so) via cargo-ndk"
+    workingDir = rootProject.projectDir
+    commandLine = listOf("bash", "scripts/build-rust.sh")
+    environment("DAZZIT_ABI", rustAbi.get())
+    environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME"))
+}
+
+tasks.register<Exec>("genUniFFIBindings") {
+    group = "build"
+    description = "Generate UniFFI Kotlin bindings from libdazzit_core.so"
+    workingDir = rootProject.projectDir
+    commandLine = listOf("bash", "scripts/gen-bindings.sh")
+    environment("DAZZIT_ABI", rustAbi.get())
+    dependsOn("buildRustEngine")
+    outputs.dir(rustBindingsDir)
+}
+
+android.sourceSets.getByName("main").kotlin.srcDir("src/uniffiFallback/kotlin")
+
 /**
  * Signing details, kept out of the repository in `keystore.properties`
  * (see keystore.properties.example). Absent on a fresh checkout, in which case

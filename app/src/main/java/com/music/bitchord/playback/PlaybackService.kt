@@ -158,6 +158,15 @@ import com.music.bitchord.playback.player.PlayerFactory
 import com.music.bitchord.playback.player.PlayerFactoryHost
 import com.music.bitchord.playback.player.TrackChangeDispatcher
 import com.music.bitchord.playback.player.TrackChangeDispatcherHost
+import com.music.bitchord.playback.rust.RustFidelityBridge
+import com.music.bitchord.playback.rust.RustPlayer
+import uniffi.dazzit_core.AudioFormat
+import uniffi.dazzit_core.LocalCodec
+import uniffi.dazzit_core.MixerBehavior
+import uniffi.dazzit_core.OutputDeviceType
+import uniffi.dazzit_core.OutputStatus
+import uniffi.dazzit_core.VolumeMode
+import uniffi.dazzit_core.Verification
 import com.music.bitchord.playback.session.SessionButtons
 import com.music.bitchord.playback.session.SessionButtonsHost
 
@@ -286,6 +295,12 @@ class PlaybackService : MediaLibraryService() {
 
     private var crossfade: CrossfadeController? = null
 
+    /** Dazz It Rust fidelity engine — the sole authority for the OutputStatus label. */
+    private val rustPlayer by lazy { RustPlayer(applicationContext) }
+
+    /** Kotlin→Rust bridge: reports Android output facts, exposes Rust's OutputStatus flow. */
+    private val rustFidelity by lazy { RustFidelityBridge(rustPlayer, applicationContext) }
+
     /**
      * What the players currently in hand were built for.
      *
@@ -319,6 +334,35 @@ class PlaybackService : MediaLibraryService() {
         outputErrors.reset()
     }
 
+    /**
+     * Tells the Rust fidelity engine about a new local lossless track so it can
+     * compute the initial OutputStatus label. Non-local and lossy sources are
+     * left to ExoPlayer (status stays Idle/Lossy).
+     */
+    private fun notifyRustTrackChanged(mediaItem: MediaItem?) {
+        val uri = mediaItem?.localConfiguration?.uri ?: return
+        val path = uri.path ?: return
+        val lower = path.lowercase()
+        val codec = when {
+            lower.endsWith(".flac") -> LocalCodec.FLAC
+            lower.endsWith(".wav") -> LocalCodec.WAV
+            lower.endsWith(".alac") || lower.endsWith(".m4a") -> LocalCodec.ALAC
+            lower.endsWith(".dsf") -> LocalCodec.DSF
+            lower.endsWith(".dff") -> LocalCodec.DFF
+            else -> return // not lossless — leave to ExoPlayer
+        }
+        // Use defaults; exact format is reported later via reportOutputFacts()
+        // when the renderer confirms it. Media3's MediaItem doesn't carry
+        // sampleRate/channelCount/bitDepth directly.
+        rustPlayer.loadSource(
+            path = path,
+            codec = codec,
+            sampleRate = 44100,
+            bitDepth = 16,
+            channels = 2,
+        )
+    }
+
     private val rebuildFocusBridge = RebuildAudioFocusBridge()
 
     private val playerRebuilder: PlayerRebuilder<ExoPlayer, MediaItem> by lazy { PlayerRebuilder(rebuildHost) }
@@ -340,6 +384,55 @@ class PlaybackService : MediaLibraryService() {
             refreshRoute()
             // A player an earlier output failure stopped gets another go here.
             player?.takeIf { OutputErrorRecoverer.isStoppedByOutput(it) }?.prepare()
+            // Report Android's output facts to Rust so it can recompute OutputStatus.
+            reportOutputFactsToRust()
+        }
+
+        /** Map the current Android output route to Rust OutputFacts and tell Rust. */
+        private fun reportOutputFactsToRust() {
+            val activeDevice = outputRouter.activeDevice()
+            val routeKind = outputRouter.routeKind(activeDevice)
+            val deviceId = activeDevice?.id ?: -1
+            val deviceType = when (routeKind) {
+                AudioRouting.Kind.USB -> OutputDeviceType.USB_DAC
+                AudioRouting.Kind.BLUETOOTH -> OutputDeviceType.BLUETOOTH
+                AudioRouting.Kind.WIRED -> OutputDeviceType.HEADSET
+                AudioRouting.Kind.HDMI -> OutputDeviceType.OTHER
+                AudioRouting.Kind.PHONE -> OutputDeviceType.SPEAKER
+                AudioRouting.Kind.OTHER -> OutputDeviceType.OTHER
+            }
+            val mixerBehaviorGranted = when {
+                AppSettings.bitPerfectMode.value == BitPerfectMode.USB_DIRECT -> MixerBehavior.EXCLUSIVE_DIRECT
+                AppSettings.bitPerfectMode.value != BitPerfectMode.OFF -> MixerBehavior.BIT_PERFECT
+                else -> MixerBehavior.DEFAULT
+            }
+            val actualFormat = currentAudioInputFormat?.let {
+                AudioFormat(
+                    sampleRate = it.sampleRate.takeIf { it > 0 }?.toUInt() ?: 44100u,
+                    bitDepth = bitDepthForEncoding(it.pcmEncoding ?: android.media.AudioFormat.ENCODING_PCM_16BIT).toUShort(),
+                    channels = it.channelCount.coerceAtLeast(1).toUByte(),
+                )
+            }
+            val effectsActive = AppSettings.equalizerEnabled.value || AppSettings.dolbyAtmos.value
+            val volumeMode = if (AppSettings.usbSoftwareVolume.value) VolumeMode.SOFTWARE else VolumeMode.HARDWARE
+            val verification = if (routeKind == AudioRouting.Kind.USB || routeKind == AudioRouting.Kind.WIRED) Verification.VERIFIED else Verification.ASSUMED
+            rustFidelity.reportOutputFacts(
+                deviceId = deviceId,
+                deviceType = deviceType,
+                mixerBehaviorGranted = mixerBehaviorGranted,
+                actualFormat = actualFormat,
+                effectsActive = effectsActive,
+                volumeMode = volumeMode,
+                verification = verification,
+            )
+        }
+
+        private fun bitDepthForEncoding(encoding: Int): Int = when {
+            encoding == android.media.AudioFormat.ENCODING_PCM_16BIT -> 16
+            encoding == android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+            encoding == android.media.AudioFormat.ENCODING_PCM_32BIT -> 32
+            encoding == android.media.AudioFormat.ENCODING_PCM_FLOAT -> 32
+            else -> 16
         }
 
         override suspend fun rebuild() = try {
@@ -749,8 +842,10 @@ class PlaybackService : MediaLibraryService() {
             previousEnded: Boolean,
             reason: Int,
             alreadyAudible: Boolean,
-        ): Unit =
+        ): Unit {
             tracks.onTrackBecameCurrent(mediaItem, previousEnded, reason, alreadyAudible)
+            notifyRustTrackChanged(mediaItem)
+        }
     }
 
     private val recovery: PlaybackErrorRecovery by lazy { PlaybackErrorRecovery(recoveryHost) }

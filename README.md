@@ -99,6 +99,10 @@ Requires Android Studio, Android SDK, NDK 27, and JDK 17 ([CONTRIBUTING.md](CONT
 
 <sub>ReChord fork contributors (auto-updated). Full list including upstream BitChord contributors: <a href="MAINTAINERS.md">MAINTAINERS.md</a>.</sub>
 
+**Audio engine:** ReChord's Rust audio engine (decoding, USB output, DSD, EQ, fidelity model)
+is derived from **[Dazz It!](https://github.com/androidoreo8/Dazz-It-)** (MIT License),
+adapted and integrated into `rust-core/` with UniFFI Kotlin bindings under `app/src/generated/kotlin`.
+
 ## License
 
 Licensed as a whole under **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
