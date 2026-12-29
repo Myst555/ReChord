@@ -158,6 +158,7 @@ import com.music.bitchord.playback.player.PlayerFactory
 import com.music.bitchord.playback.player.PlayerFactoryHost
 import com.music.bitchord.playback.player.TrackChangeDispatcher
 import com.music.bitchord.playback.player.TrackChangeDispatcherHost
+import com.music.bitchord.playback.rust.RustFidelity
 import com.music.bitchord.playback.rust.RustFidelityBridge
 import com.music.bitchord.playback.rust.RustPlayer
 import uniffi.dazzit_core.AudioFormat
@@ -1497,6 +1498,9 @@ class PlaybackService : MediaLibraryService() {
         nerdStats.localMqaCache.clear()
         QualityUpgrade.forgetLastSession()
         DirectSourceGate.reset()
+
+        // Publish Rust's fidelity label to UI composables via the static holder.
+        RustFidelity.bind(rustFidelity)
 
         setListener(createForegroundServiceGuardListener())
         setMediaNotificationProvider(

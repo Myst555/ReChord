@@ -211,6 +211,8 @@ import com.music.bitchord.data.settings.WiredHiResDriver
 import com.music.bitchord.playback.AudioOutputStatus
 import com.music.bitchord.playback.AudioRouting
 import com.music.bitchord.playback.audio.AudioFidelity
+import com.music.bitchord.playback.rust.RustFidelity
+import uniffi.dazzit_core.OutputStatus
 import com.music.bitchord.playback.audio.bitperfect.BitPerfectDriver
 import com.music.bitchord.playback.audio.bitperfect.BitPerfectOutput
 import com.music.bitchord.playback.audio.bitperfect.DacMemory
@@ -222,6 +224,8 @@ import com.music.bitchord.playback.audio.bitperfect.usb.UsbdacTelemetry
 import com.music.bitchord.ui.components.BLUE_PATH_LABELS
 import com.music.bitchord.ui.components.directUsbBlockReasonText
 import com.music.bitchord.ui.components.rememberLiveAudioFidelity
+import com.music.bitchord.ui.components.rustOutputStatusLabel
+import com.music.bitchord.ui.components.rustOutputStatusScore
 import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.R
 import com.music.bitchord.data.sources.DeviceCodecs
@@ -1522,13 +1526,16 @@ internal fun LiveAudioFidelitySettingsCard(
     val context = LocalContext.current
     val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val assessment = live.assessment
-    val isBluePath = assessment.outputLabel in BLUE_PATH_LABELS
+    val rustStatus = live.rustOutputStatus
+    val rustLabel = rustOutputStatusLabel(rustStatus)
+    val rustScore = rustOutputStatusScore(rustStatus)
+    val isBluePath = rustLabel in BLUE_PATH_LABELS
     val accent = when {
-        assessment.verification == AudioFidelity.Verification.VERIFIED ->
+        rustStatus == OutputStatus.BIT_PERFECT ->
             if (darkTheme) Color(0xFF84D9AE) else Color(0xFF0B7A4B)
-        assessment.outputLabel == AudioFidelity.LABEL_BLUETOOTH ->
+        rustLabel == AudioFidelity.LABEL_BLUETOOTH ->
             if (darkTheme) Color(0xFF9DB4FF) else Color(0xFF3B5CCC)
-        assessment.verification == AudioFidelity.Verification.MODIFIED ->
+        rustStatus == OutputStatus.PROCESSING ->
             if (darkTheme) Color(0xFFFFB86B) else Color(0xFF9A4D00)
         isBluePath ->
             if (darkTheme) Color(0xFF74C7FF) else Color(0xFF0E63B8)
@@ -1537,11 +1544,11 @@ internal fun LiveAudioFidelitySettingsCard(
     val warnAccent = if (darkTheme) Color(0xFFFFB86B) else Color(0xFF9A4D00)
     val trackRing = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
     val animatedTarget by animateFloatAsState(
-        targetValue = assessment.score.toFloat(),
+        targetValue = rustScore.toFloat(),
         animationSpec = tween(durationMillis = 500),
         label = "settingsFidelityScore",
     )
-    val animatedScore = if (reduceAnimation) assessment.score.toFloat() else animatedTarget
+    val animatedScore = if (reduceAnimation) rustScore.toFloat() else animatedTarget
     val blockReason = live.blockReason
     if (compact) {
         Row(
@@ -1575,7 +1582,7 @@ internal fun LiveAudioFidelitySettingsCard(
                 Text(
                     text = blockReason?.let { directUsbBlockReasonText(it) }
                         ?: live.formatLine
-                        ?: "${assessment.outputLabel} Â· ${assessment.grade}",
+                        ?: "${rustLabel} · ${rustOutputStatusLabel(rustStatus)}",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall.copy(
@@ -1703,7 +1710,7 @@ internal fun LiveAudioFidelitySettingsCard(
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = assessment.outputLabel,
+                                text = rustLabel,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelSmall.copy(
@@ -1714,7 +1721,7 @@ internal fun LiveAudioFidelitySettingsCard(
                             )
                         }
                         Text(
-                            text = assessment.grade,
+                            text = rustOutputStatusLabel(rustStatus),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium.copy(
@@ -2046,5 +2053,8 @@ internal fun AutomixSettingsPage(
         }
     }
 }
+
+
+
 
 

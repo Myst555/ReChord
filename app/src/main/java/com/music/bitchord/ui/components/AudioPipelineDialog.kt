@@ -91,6 +91,8 @@ import com.music.bitchord.playback.audio.bitperfect.usb.UsbDirectDevices
 import com.music.bitchord.playback.audio.bitperfect.usb.UsbdacDirectTransport
 import com.music.bitchord.playback.audio.bitperfect.usb.UsbdacTelemetry
 import com.music.bitchord.playback.dsd.DsdFilter
+import com.music.bitchord.playback.rust.RustFidelity
+import uniffi.dazzit_core.OutputStatus
 import com.music.bitchord.playback.dsd.DsdFormat
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.isActive
@@ -118,6 +120,7 @@ internal data class LiveAudioFidelity(
     val nerdStats: NerdStats.Snapshot?,
     val outputStatus: AudioOutputStatus.Snapshot,
     val bitPerfect: BitPerfectOutput.Status,
+    val rustOutputStatus: OutputStatus,
     val eqEnabled: Boolean,
     val eqPreset: com.music.bitchord.playback.EqualizerPreset,
     val spatialAudio: Boolean,
@@ -135,6 +138,7 @@ internal fun rememberLiveAudioFidelity(): LiveAudioFidelity {
     val context = LocalContext.current
     val nerdStats by NerdStats.current.collectAsStateWithLifecycle()
     val outputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
+    val rustOutputStatus by RustFidelity.outputStatus.collectAsStateWithLifecycle()
     val bitPerfect by BitPerfectOutput.status.collectAsStateWithLifecycle()
     val usbDsdMode by BitPerfectOutput.usbDsdModeChoice.collectAsStateWithLifecycle()
     val usbCompatibility by BitPerfectOutput.usbCompatibilityChoice.collectAsStateWithLifecycle()
@@ -283,7 +287,7 @@ internal fun rememberLiveAudioFidelity(): LiveAudioFidelity {
             bitPerfect.outputBits > 0 -> "${bitPerfect.outputBits}-bit"
             else -> null
         }
-        val driver = bitPerfect.driver ?: assessment.outputLabel
+        val driver = bitPerfect.driver ?: rustOutputStatusLabel(rustOutputStatus)
         listOfNotNull(rate, bits, driver).joinToString(" · ").ifEmpty { null }
     } else {
         val rate = (comparableAudioTrackRate ?: pcmRateHz ?: nerdStats?.sampleRateHz)?.let(::rateText)
@@ -295,7 +299,7 @@ internal fun rememberLiveAudioFidelity(): LiveAudioFidelity {
             nerdStats?.bitDepth != null -> "${nerdStats?.bitDepth}-bit"
             else -> null
         }
-        val device = outputStatus.deviceName.takeIf { it.isNotBlank() } ?: assessment.outputLabel
+        val device = outputStatus.deviceName.takeIf { it.isNotBlank() } ?: rustOutputStatusLabel(rustOutputStatus)
         listOfNotNull(rate, bits, device).joinToString(" · ").ifEmpty { null }
     }
 
@@ -312,6 +316,7 @@ internal fun rememberLiveAudioFidelity(): LiveAudioFidelity {
         nerdStats = nerdStats,
         outputStatus = outputStatus,
         bitPerfect = bitPerfect,
+        rustOutputStatus = rustOutputStatus,
         eqEnabled = eqEnabled,
         eqPreset = eqPreset,
         spatialAudio = spatialAudio,
@@ -667,6 +672,7 @@ fun AudioPipelineDialog(
             var showDopConfirm by remember { mutableStateOf(false) }
             FidelitySummary(
                 assessment = live.assessment,
+                rustOutputStatus = live.rustOutputStatus,
                 blockReason = blockReason,
                 convertForLimitedDac = live.convertForLimitedDac,
                 onFixBlockReason = when (blockReason) {
@@ -1385,6 +1391,7 @@ internal val BLUE_PATH_LABELS = setOf(
 @Composable
 private fun FidelitySummary(
     assessment: AudioFidelity.Assessment,
+    rustOutputStatus: OutputStatus,
     blockReason: DirectUsbBlockReason? = null,
     convertForLimitedDac: Boolean = true,
     onFixBlockReason: (() -> Unit)? = null,
@@ -1392,27 +1399,29 @@ private fun FidelitySummary(
     onTryDop: (() -> Unit)? = null,
 ) {
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
-    val isBluePath = assessment.outputLabel in BLUE_PATH_LABELS
+    val rustLabel = rustOutputStatusLabel(rustOutputStatus)
+    val rustScore = rustOutputStatusScore(rustOutputStatus)
+    val isBluePath = rustLabel in BLUE_PATH_LABELS
     val badgeColor = when {
-        assessment.verification == AudioFidelity.Verification.VERIFIED -> Color(0xFF84D9AE)
-        assessment.outputLabel == AudioFidelity.LABEL_BLUETOOTH -> Color(0xFF9DB4FF)
-        assessment.verification == AudioFidelity.Verification.MODIFIED -> Color(0xFFFFB86B)
+        rustOutputStatus == OutputStatus.BIT_PERFECT -> Color(0xFF84D9AE)
+        rustLabel == AudioFidelity.LABEL_BLUETOOTH -> Color(0xFF9DB4FF)
+        rustOutputStatus == OutputStatus.PROCESSING -> Color(0xFFFFB86B)
         isBluePath -> Color(0xFF74C7FF)
         else -> Color.White.copy(alpha = 0.78f)
     }
     val accent = when {
-        assessment.verification == AudioFidelity.Verification.VERIFIED -> Color(0xFF84D9AE)
-        assessment.outputLabel == AudioFidelity.LABEL_BLUETOOTH -> Color(0xFF9DB4FF)
-        assessment.verification == AudioFidelity.Verification.MODIFIED -> Color(0xFFFFB86B)
+        rustOutputStatus == OutputStatus.BIT_PERFECT -> Color(0xFF84D9AE)
+        rustLabel == AudioFidelity.LABEL_BLUETOOTH -> Color(0xFF9DB4FF)
+        rustOutputStatus == OutputStatus.PROCESSING -> Color(0xFFFFB86B)
         isBluePath -> Color(0xFF74C7FF)
         else -> Color.White
     }
     val animatedTarget by animateFloatAsState(
-        targetValue = assessment.score.toFloat(),
+        targetValue = rustScore.toFloat(),
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "fidelityScore",
     )
-    val animatedScore = if (reduceAnimation) assessment.score.toFloat() else animatedTarget
+    val animatedScore = if (reduceAnimation) rustScore.toFloat() else animatedTarget
 
     Column(
         modifier = Modifier
@@ -1492,7 +1501,7 @@ private fun FidelitySummary(
                     color = Color.White.copy(alpha = 0.5f),
                 )
                 Text(
-                    text = assessment.grade,
+                    text = rustLabel,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1508,7 +1517,7 @@ private fun FidelitySummary(
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = assessment.outputLabel,
+                        text = rustLabel,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = badgeColor,
                     )
@@ -1531,7 +1540,7 @@ private fun FidelitySummary(
         }
         if (shown.isEmpty()) {
             Text(
-                text = assessment.verificationDetail,
+                text = rustVerificationDetail(rustOutputStatus),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                 color = Color.White.copy(alpha = 0.68f),
                 modifier = Modifier.padding(top = 8.dp),
@@ -1854,4 +1863,36 @@ internal fun formatUsbCapability(raw: String): String {
         rateText(hz)
     }
     return formatted
+}
+
+/** Maps Rust's OutputStatus to a human-readable fidelity label. */
+internal fun rustOutputStatusLabel(status: OutputStatus): String = when (status) {
+    OutputStatus.BIT_PERFECT -> AudioFidelity.LABEL_DIRECT_USB
+    OutputStatus.PROCESSING -> "Processing"
+    OutputStatus.LOSSY -> AudioFidelity.LABEL_CONVERTED
+    OutputStatus.IDLE -> AudioFidelity.LABEL_STANDARD
+}
+
+/** Maps Rust's OutputStatus to a 0–100 fidelity score. */
+internal fun rustOutputStatusScore(status: OutputStatus): Int = when (status) {
+    OutputStatus.BIT_PERFECT -> 100
+    OutputStatus.PROCESSING -> 75
+    OutputStatus.LOSSY -> 50
+    OutputStatus.IDLE -> 0
+}
+
+/** Maps Rust's OutputStatus to a color for badges/accent. */
+internal fun rustOutputStatusColor(status: OutputStatus): Color = when (status) {
+    OutputStatus.BIT_PERFECT -> Color(0xFF84D9AE)
+    OutputStatus.PROCESSING -> Color(0xFFFFB86B)
+    OutputStatus.LOSSY -> Color(0xFF9DB4FF)
+    OutputStatus.IDLE -> Color.White.copy(alpha = 0.45f)
+}
+
+/** Maps Rust's OutputStatus to a short verification detail string. */
+internal fun rustVerificationDetail(status: OutputStatus): String = when (status) {
+    OutputStatus.BIT_PERFECT -> "Bit-perfect path verified by Rust"
+    OutputStatus.PROCESSING -> "Audio adjusted in playback path"
+    OutputStatus.LOSSY -> "Lossy source / converted output"
+    OutputStatus.IDLE -> "No active track"
 }
