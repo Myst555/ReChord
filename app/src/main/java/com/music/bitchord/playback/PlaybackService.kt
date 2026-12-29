@@ -55,6 +55,7 @@ import com.music.bitchord.playback.output.PlayerRebuilder
 import com.music.bitchord.playback.output.RebuildAudioFocusBridge
 import com.music.bitchord.playback.recovery.checkDirectManifestReopen
 import com.music.bitchord.playback.audio.bitperfect.DacVolume
+import com.music.bitchord.playback.audio.bitperfect.UsbVolumeMode
 import com.music.bitchord.playback.audio.bluetooth.BluetoothAudioTracker
 import com.music.bitchord.MainActivity
 import com.music.bitchord.data.listentogether.ListenTogether
@@ -403,9 +404,16 @@ class PlaybackService : MediaLibraryService() {
                 AudioRouting.Kind.OTHER -> OutputDeviceType.OTHER
             }
             val mixerBehaviorGranted = when {
-                BitPerfectOutput.status.value.active && BitPerfectOutput.status.value.driver == "Direct USB" ->
+                BitPerfectOutput.status.value.active &&
+                    BitPerfectOutput.status.value.driver == "Direct USB" &&
+                    BitPerfectOutput.status.value.exact &&
+                    !BitPerfectOutput.status.value.dacLimited &&
+                    BitPerfectOutput.status.value.exclusiveOutputVerified ->
                     MixerBehavior.EXCLUSIVE_DIRECT
-                BitPerfectOutput.status.value.active -> MixerBehavior.BIT_PERFECT
+                BitPerfectOutput.status.value.active &&
+                    BitPerfectOutput.status.value.exact &&
+                    !BitPerfectOutput.status.value.dacLimited ->
+                    MixerBehavior.BIT_PERFECT
                 else -> MixerBehavior.DEFAULT
             }
             val actualFormat = currentAudioInputFormat?.let {
@@ -417,7 +425,10 @@ class PlaybackService : MediaLibraryService() {
             }
             val effectsActive = BitPerfectOutput.status.value.active && BitPerfectOutput.status.value.appliedGain < 1f ||
                 AppSettings.equalizerEnabled.value || AppSettings.dolbyAtmos.value
-            val volumeMode = if (AppSettings.usbSoftwareVolume.value) VolumeMode.SOFTWARE else VolumeMode.HARDWARE
+            val volumeMode = when (BitPerfectOutput.status.value.selectedVolumeMode) {
+                UsbVolumeMode.SOFTWARE -> VolumeMode.SOFTWARE
+                else -> VolumeMode.HARDWARE
+            }
             val verification = when {
                 BitPerfectOutput.status.value.dacOutputVerified ||
                     BitPerfectOutput.status.value.androidMixerOutputVerified ||
@@ -2567,6 +2578,8 @@ class PlaybackService : MediaLibraryService() {
         recoveryWake.release()
         qualityCheckPlayer?.let(::releaseBufferedPlayer)
         AudioOutputStatus.reset()
+        // Stop publishing Rust's fidelity label to UI composables.
+        RustFidelity.unbind()
         NerdStats.forgetLastSession()
         nerdStats.localBitrateCache.clear()
         nerdStats.measuredBitrateCache.clear()

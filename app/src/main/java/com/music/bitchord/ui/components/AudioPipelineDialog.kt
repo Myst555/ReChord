@@ -1398,7 +1398,6 @@ private fun FidelitySummary(
     showDopPrompt: Boolean = false,
     onTryDop: (() -> Unit)? = null,
 ) {
-    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val rustLabel = rustOutputStatusLabel(rustOutputStatus)
     val isBluePath = rustLabel in BLUE_PATH_LABELS
     val badgeColor = when {

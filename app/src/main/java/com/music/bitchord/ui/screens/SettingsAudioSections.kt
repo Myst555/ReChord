@@ -1524,7 +1524,6 @@ internal fun LiveAudioFidelitySettingsCard(
     val live = rememberLiveAudioFidelity()
     val context = LocalContext.current
     val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val assessment = live.assessment
     val rustStatus = live.rustOutputStatus
     val rustLabel = rustOutputStatusLabel(rustStatus)
     val isBluePath = rustLabel in BLUE_PATH_LABELS
