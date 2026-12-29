@@ -416,18 +416,19 @@ class PlaybackService : MediaLibraryService() {
                     MixerBehavior.BIT_PERFECT
                 else -> MixerBehavior.DEFAULT
             }
-            val actualFormat = currentAudioInputFormat?.let {
+            val actualFormat = currentAudioInputFormat?.let { fmt ->
                 AudioFormat(
-                    sampleRate = it.sampleRate.takeIf { it > 0 }?.toUInt() ?: 44100u,
-                    bitDepth = bitDepthForEncoding(it.pcmEncoding ?: android.media.AudioFormat.ENCODING_PCM_16BIT).toUShort(),
-                    channels = it.channelCount.coerceAtLeast(1).toUByte(),
+                    sampleRate = fmt.sampleRate.toUInt(),
+                    bitDepth = bitDepthForEncoding(fmt.pcmEncoding).toUShort(),
+                    channels = fmt.channelCount.coerceAtLeast(1).toUByte(),
                 )
             }
             val effectsActive = BitPerfectOutput.status.value.active && BitPerfectOutput.status.value.appliedGain < 1f ||
                 AppSettings.equalizerEnabled.value || AppSettings.dolbyAtmos.value
             val volumeMode = when (BitPerfectOutput.status.value.selectedVolumeMode) {
                 UsbVolumeMode.SOFTWARE -> VolumeMode.SOFTWARE
-                else -> VolumeMode.HARDWARE
+                UsbVolumeMode.HARDWARE -> VolumeMode.HARDWARE
+                UsbVolumeMode.FIXED, null -> VolumeMode.UNKNOWN
             }
             val verification = when {
                 BitPerfectOutput.status.value.dacOutputVerified ||
