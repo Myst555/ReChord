@@ -1,119 +1,339 @@
 <div align="center">
-  <img src="docs/screenshots/rechord-banner.jpg" alt="ReChord" width="880" />
-  <p>
-    <a href="https://github.com/dabestakoh/ReChord/releases"><img src="https://img.shields.io/github/v/release/dabestakoh/ReChord?style=flat-square&color=8B5CF6" alt="Latest Release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-F43F5E?style=flat-square" alt="License GPL-3.0" /></a>
-    <img src="https://img.shields.io/badge/Android-8.0%2B%20(Phone%20%7C%20TV)-1F2937?style=flat-square" alt="Android 8.0+ Phone and TV" />
-    <a href="https://github.com/dabestakoh/ReChord/actions/workflows/preview-apk.yml"><img src="https://img.shields.io/badge/Preview-Develop%20APK-374151?style=flat-square" alt="Develop Preview APK" /></a>
-  </p>
-  <p><a href="#highlights">Highlights</a> · <a href="#download">Download</a> · <a href="#credits">Credits</a> · <a href="#contributors">Contributors</a> · <a href="#license">License</a> · <a href="#build-from-source">Build</a> · <a href="#support">Support</a></p>
+
+# ReChord
+
+**An independent fork of ReChord, itself a fork of BitChord.**
+
+A community-maintained Android music-player fork with an ongoing effort to integrate a Rust-based audio engine.
+
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="GPL-3.0 License"></a>
+  <img src="https://img.shields.io/badge/platform-Android-green.svg" alt="Android">
+  <img src="https://img.shields.io/badge/language-Kotlin%20%7C%20Rust-orange.svg" alt="Kotlin and Rust">
+  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-blueviolet.svg" alt="Jetpack Compose">
+</p>
+
 </div>
 
 > [!IMPORTANT]
-> **Built on [BitChord](https://github.com/kushagrasinghx/BitChord).** ReChord is a free, open-source fork of **BitChord** by [**Kushagra Singh (`@kushagrasinghx`)**](https://github.com/kushagrasinghx) and [contributors](MAINTAINERS.md). BitChord is the foundation of everything in ReChord; all core architecture and original credit belong to the upstream creator and contributors. Maintained in 2026 by [@dabestakoh](https://github.com/dabestakoh) with audiophile audio, local Hi-Res tools, Now Playing skins, and Android TV / DAP / car layouts.
+> **This repository is an independent fork.** It is not the official ReChord project and is not affiliated with, endorsed by, or maintained by the ReChord or BitChord upstream teams. The project name is retained to identify its code lineage; this repository is maintained independently.
 
-## Screenshots
+## Project lineage
 
-<table width="100%">
-  <tr><th align="center" width="25%">Default</th><th align="center" width="25%">Vinyl</th><th align="center" width="25%">Poster</th><th align="center" width="25%">Tape deck</th></tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/now-playing-default.jpg" alt="Now Playing Default skin" width="195" /></td>
-    <td align="center"><img src="docs/screenshots/now-playing-vinyl.jpg" alt="Now Playing Vinyl skin" width="195" /></td>
-    <td align="center"><img src="docs/screenshots/now-playing-poster.jpg" alt="Now Playing Poster skin" width="195" /></td>
-    <td align="center"><img src="docs/screenshots/now-playing-tapedeck.jpg" alt="Now Playing Tape deck skin" width="195" /></td>
-  </tr>
-</table>
+This repository descends from the following projects:
 
-<sub>Vinyl (black) and Poster skin concepts inspired by <a href="https://github.com/realidkroo/Mochy-Music">Mochy Music</a> (<a href="https://github.com/realidkroo">@realidkroo</a>); Tape deck skin contributed by <a href="https://github.com/jomzxc">@jomzxc</a>.</sub>
-
-<details><summary>More screenshots — Landscape, Android TV, Home, Vinyl Studio &amp; Audio Pipeline</summary>
-
-<table width="100%">
-  <tr><th align="center" width="25%">Landscape Default</th><th align="center" width="25%">Landscape Vinyl</th><th align="center" width="25%">Landscape Poster</th><th align="center" width="25%">Landscape Tape deck</th></tr>
-  <tr><td align="center"><img src="docs/screenshots/landscape-default.jpg" alt="Now Playing Default Landscape" width="210" /></td><td align="center"><img src="docs/screenshots/landscape-vinyl.jpg" alt="Now Playing Vinyl Landscape" width="210" /></td><td align="center"><img src="docs/screenshots/landscape-poster.jpg" alt="Now Playing Poster Landscape" width="210" /></td><td align="center"><img src="docs/screenshots/landscape-tapedeck.jpg" alt="Now Playing Tape deck Landscape" width="210" /></td></tr>
-</table>
-<table width="100%">
-  <tr><th align="center" width="33%">Android TV — Vinyl</th><th align="center" width="33%">Android TV — Poster</th><th align="center" width="33%">Android TV — Tape deck</th></tr>
-  <tr><td align="center"><img src="docs/screenshots/tv-vinyl.jpg" alt="Android TV Vinyl skin" width="260" /></td><td align="center"><img src="docs/screenshots/tv-poster.jpg" alt="Android TV Poster skin with Interactive Lyrics" width="260" /></td><td align="center"><img src="docs/screenshots/tv-tapedeck.jpg" alt="Android TV Tape deck skin" width="260" /></td></tr>
-  <tr><th align="center">Home</th><th align="center">Queue (Familiar / Discovery)</th><th align="center">Vinyl Studio</th></tr>
-  <tr><td align="center"><img src="docs/screenshots/home.jpg" alt="ReChord Home screen" width="220" /></td><td align="center"><img src="docs/screenshots/queue-autoplay.jpg" alt="Queue with Familiar and Discovery Autoplay" width="220" /></td><td align="center"><img src="docs/screenshots/vinyl-studio.jpg" alt="Vinyl Studio 16 finishes" width="220" /></td></tr>
-  <tr><th align="center">Fidelity Score</th><th align="center">USB DAC Pipeline</th><th align="center">Local Music</th></tr>
-  <tr><td align="center"><img src="docs/screenshots/audio-pipeline-fidelity.jpg" alt="Audio Pipeline Fidelity Score" width="220" /></td><td align="center"><img src="docs/screenshots/audio-pipeline-dac.jpg" alt="Audio Pipeline USB DAC Output" width="220" /></td><td align="center"><img src="docs/screenshots/local-music.jpg" alt="Local Music Hi-Res library" width="220" /></td></tr>
-</table>
-
-<sub>Audio Fidelity UI &amp; score inspired by <a href="https://github.com/OreoMuncher45/Auris">Auris</a> by <a href="https://github.com/OreoMuncher45">@OreoMuncher45</a>.</sub>
-</details>
-
-## Highlights
-
-Built on upstream **[BitChord](docs/UPSTREAM-SYNC-POLICY.md)** (YouTube Music, synced lyrics, AutoMix, Listen Together, open add-ons), ReChord adds:
-
-- **Bit-Perfect & USB DAC Audio** — Direct USB (`usbdac` v0.2.6) with PCM up to 32-bit/384 kHz, Native DSD & DoP passthrough, LG Quad DAC / DAP hi-res Direct PCM, gapless rate switching, quick-access 12-band EQ, ReplayGain, and live Fidelity Score.
-- **Now Playing Skins (Phone & TV)** — **Default**, **Vinyl** (16 finishes + tonearm), **Poster** (interactive multi-line lyrics + motion artwork + rim visualizer), **Tape deck** (reel-to-reel deck with 5 metallic finishes), and **Speaker**, plus audio-first music videos.
-- **Local Hi-Res, Jellyfin & Downloads** — Multi-folder indexing (internal/SD/USB), **Jellyfin** personal server streaming, AIFF/MKA/ALAC/FLAC/DSD support, `.cue` splitting, multi-value genre splitting, `.m3u8`/`.pls` playlists, safe atomic tag editing, and custom download templates.
-- **Lyrics & Discovery** — Distinct Lyrics Styles, Auto-translate, Auto-romanize, Swap translated lyrics, unlocked share cards & videos, global & per-song offset, Auto-Sync, and Familiar / Discovery Autoplay.
-- **Smooth Everywhere** — Adaptive phone, tablet, **Android TV**, DAP, and car layouts with 22 liquid glass/chrome app icons and fast cold startup.
-- **Free & Open** — No ads, no paywalls, and local cross-fork backups.
-
-## Download
-
-Get signed APKs from [Releases](https://github.com/dabestakoh/ReChord/releases) or testing builds from [Phone Preview](https://github.com/dabestakoh/ReChord/actions/workflows/preview-apk.yml) / [TV Preview](https://github.com/dabestakoh/ReChord/actions/workflows/tv.yml).
-
-| Build | Package | Notes |
-| --- | --- | --- |
-| **Phone Release** (`prodRelease`) | `com.music.rechord` | Signed production builds for phones, tablets, DAPs & cars |
-| **Phone Preview** (`devRelease`) | `com.rechord.preview` | Testing builds; installs side-by-side with Release |
-| **Android TV Release** (`prodRelease`) | `com.music.rechord.tv` | Signed universal APK (`ReChordTV-*.apk`) for 32/64-bit TVs |
-| **Android TV Preview** (`devRelease`) | `com.rechord.preview.tv` | TV testing builds; installs side-by-side with TV Release |
-
-**Which APK should I download? (Android 8.0+ required)**
-- **Modern Android phones & tablets:** `ReChord-vX.Y.Z_arm64-v8a.apk`
-- **Older 32-bit Android phones:** `ReChord-vX.Y.Z_armeabi-v7a.apk`
-- **Not sure which CPU you have:** `ReChord-vX.Y.Z.apk` (Universal)
-- **Android TV / Google TV:** `ReChordTV-vX.Y.Z.apk`
-
-Every APK is built from this repository, where complete **Corresponding Source** is freely available under **GNU GPL-3.0**.
-
-## Build from Source
-
-Requires Android Studio, Android SDK, NDK 27, and JDK 17 ([CONTRIBUTING.md](CONTRIBUTING.md) · [RECHORD-STANDARDS.md](docs/RECHORD-STANDARDS.md)).
-
-```bash
-./gradlew :app:assembleDevDebug      # Phone preview debug build
-./gradlew :app:assembleProdRelease   # Signed phone release build (needs keystore.properties)
-./gradlew :tv:assembleProdRelease    # Signed Android TV universal release build
+```text
+TeamBitChord/BitChord
+        │
+        ▼
+dabestakoh/ReChord
+        │
+        ▼
+Myst555/ReChord  ← this repository
 ```
 
-## Credits
+- **Original project:** [BitChord](https://github.com/TeamBitChord/BitChord)
+- **Intermediate fork:** [ReChord by dabestakoh](https://github.com/dabestakoh/ReChord)
+- **This independent fork:** [Myst555/ReChord](https://github.com/Myst555/ReChord)
 
-- **[BitChord](https://github.com/kushagrasinghx/BitChord)** by **[Kushagra Singh (`@kushagrasinghx`)](https://github.com/kushagrasinghx)** and [contributors](MAINTAINERS.md) *(GPL-3.0)* — **Code foundation of ReChord** (core architecture, playback, lyrics, AutoMix, Listen Together, Android TV base, and upstream releases).
-- **[Mochy Music](https://github.com/realidkroo/Mochy-Music)** by **[@realidkroo](https://github.com/realidkroo)** *(GPL-3.0)* — **Original design inspiration** for the **Vinyl (black)** and **Poster** skin concepts. ReChord keeps full credit intact.
-- **[Auris](https://github.com/OreoMuncher45/Auris)** by **[@OreoMuncher45](https://github.com/OreoMuncher45)** *(GPL-3.0)* — **Behavioral inspiration & adapted components** for the **Audio Fidelity UI & score**, **skeleton loading**, and **startup optimization**.
-- **[usbdac](https://github.com/johnneerdael/usbdac)** by **[@johnneerdael](https://github.com/johnneerdael)** *(GPL-3.0-only; incorporating Flick Player MIT-licensed origins)* — Direct USB DAC core driver (Rust `usbdac-core` & Kotlin SDK; full license notices in [NOTICE](NOTICE)).
-- **Community Contributors** — **[@jomzxc](https://github.com/jomzxc)** (**Tape deck** skin, Speaker optimization & Wear OS packaging), **[@OwPor](https://github.com/OwPor)** (safe atomic tag writes, playlist recovery & Default layout polish), and **[@MaeSantos](https://github.com/MaeSantos)** (Global Lyrics Offset).
-- **Third-Party Components** — Full third-party copyrights and licenses live in **[NOTICE](NOTICE)**.
+The application code, features, design work, and other contributions inherited from upstream remain attributable to their respective authors. Changes made in this repository are maintained separately and should not be interpreted as work produced by the upstream teams.
 
-## Contributors
+## About
 
-<a href="https://github.com/dabestakoh/ReChord/graphs/contributors"><img src="https://raw.githubusercontent.com/dabestakoh/ReChord/contributors/contributors.svg" alt="ReChord Contributors" /></a>
+ReChord is an Android music player based on the BitChord codebase and the subsequent ReChord fork. This repository continues that code lineage while maintaining its own changes and development direction.
 
-<sub>ReChord fork contributors (auto-updated). Full list including upstream BitChord contributors: <a href="MAINTAINERS.md">MAINTAINERS.md</a>.</sub>
+One major direction of this fork is the gradual integration of **Dazz It!'s Rust audio engine** into the Android application. The goal is to move selected audio-engine responsibilities from the inherited Kotlin/C++/Media3 implementation into a Rust core, with Kotlin communicating with Rust through UniFFI-generated bindings.
 
-**Audio engine:** ReChord's Rust audio engine (decoding, USB output, DSD, EQ, fidelity model)
-is derived from **[Dazz It!](https://github.com/androidoreo8/Dazz-It-)** (MIT License),
-adapted and integrated into `rust-core/` with UniFFI Kotlin bindings under `app/src/generated/kotlin`.
+The migration is incremental. Existing playback components are retained where needed while replacement components are developed and tested. The presence of a migration plan or Rust source code does not mean every planned feature or replacement path is complete.
 
-## License
+## Inherited application functionality
 
-Licensed as a whole under **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+The following capabilities are part of the ReChord/BitChord application lineage represented by the upstream project. They are included here as inherited project functionality, not as a claim that this independent fork created them or that every feature has been independently revalidated on every device.
 
-- **Derivative Work:** Modified from [BitChord](https://github.com/kushagrasinghx/BitChord) (© BitChord / Kushagra Singh & contributors); ReChord changes © 2026 [@dabestakoh](https://github.com/dabestakoh) & contributors.
-- **Copyleft:** Free to use, study, share, and modify under GPL-3.0 while preserving credits, marking changes, and sharing Corresponding Source under GPL-3.0.
-- **No Warranty:** Provided **"as is"**, without warranty of any kind.
-- **Independence & Trademarks:** ReChord is an independent, unofficial client and is not affiliated with, endorsed by, or sponsored by YouTube, Google, Spotify, Apple, Qobuz, TIDAL, or any other music service. All service and product names (including Qobuz and TIDAL) are trademarks of their respective owners and are used solely to identify supported or referenced services. ReChord hosts no copyrighted media; users are responsible for local laws and each service's terms.
+- **Music playback and discovery** — inherited playback, lyrics, queue, discovery, and streaming-related functionality.
+- **Local music library** — local-library support and high-resolution audio formats, subject to the decoders and output paths available in the current build.
+- **USB audio and DAC support** — inherited USB audio and bit-perfect-oriented playback paths.
+- **Audio processing** — equalization and other audio-processing features from the inherited application.
+- **Now Playing presentation** — multiple Now Playing styles and artwork-focused layouts.
+- **Adaptive layouts** — UI support inherited for different Android form factors and display orientations.
 
-## Support
+For the authoritative feature history and original attribution, see the [intermediate ReChord repository](https://github.com/dabestakoh/ReChord) and the [original BitChord repository](https://github.com/TeamBitChord/BitChord).
 
-ReChord is free and open-source forever — please also consider starring or supporting upstream **[BitChord](https://github.com/kushagrasinghx/BitChord#support)**. To support ReChord's ongoing updates and test hardware:
+## Rust audio-engine direction
 
-<a href="https://buymeacoffee.com/dabestakoh"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20ReChord-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000" alt="Buy Me a Coffee" /></a>
+The principal technical direction in this fork is the migration of selected audio-engine components to **Dazz It!'s Rust codebase**.
+
+- Dazz It!: [https://github.com/androidoreo8/Dazz-It-](https://github.com/androidoreo8/Dazz-It-)
+- Rust workspace: `rust-core/`
+- Rust library crate: `dazzit-core`
+- Native library: `libdazzit_core.so`
+- Kotlin interoperability: [UniFFI](https://github.com/mozilla/uniffi-rs)
+
+### Intended responsibilities
+
+| Area | Existing application path | Intended Rust-based path |
+| --- | --- | --- |
+| Local decoding | Media3 extractors and existing custom decoders | Symphonia-based Rust decoder |
+| Fidelity reporting | Kotlin fidelity model and existing output components | Rust `fidelity.rs` as the authority for `OutputStatus` |
+| USB output | Existing USB audio and native output components | Rust USB stream implementation, with Android device access managed by Kotlin |
+| DSD | Existing DSD extractors and native components | Rust DSD implementation |
+| Equalization and DSP | Existing Kotlin/C++ processing chain | Rust DSP and PEQ components |
+| Kotlin/Rust boundary | Existing Android/native interfaces | UniFFI-generated Kotlin bindings |
+
+This table describes the intended migration architecture. It does not indicate that each replacement is already integrated or used for all playback.
+
+### Architecture principles
+
+1. **Kotlin reports Android-side facts; Rust evaluates fidelity status.** The Rust fidelity model is intended to be the single authority for `OutputStatus`.
+2. **Use UniFFI for new Rust/Kotlin APIs.** Update the Rust API and regenerate bindings instead of adding handwritten JNI interfaces for new Rust functionality.
+3. **Keep Android framework ownership in Kotlin.** Android APIs such as `UsbManager`, `AudioManager`, USB permissions, and Android lifecycle APIs remain on the Kotlin side.
+4. **Treat unknown information conservatively.** Missing or assumed output facts must not increase the reported fidelity status.
+5. **Migrate incrementally.** Existing playback paths remain available where needed until replacement paths have been integrated and tested.
+6. **Preserve third-party notices.** Code brought in from Dazz It! and other dependencies must retain its applicable license and copyright notices.
+
+### Migration roadmap
+
+The development plan is organized into these phases:
+
+| Phase | Scope |
+| --- | --- |
+| 0 | Workspace setup, Android build integration, and baseline verification |
+| 1 | Rust fidelity model, shared types, UniFFI bindings, and Kotlin bridge |
+| 2 | Rust local-file decoder and PCM playback integration |
+| 3 | Direct USB DAC output through the Rust USB implementation |
+| 4 | DSD support, including DoP and native-output paths where supported |
+| 5 | Rust EQ and DSP integration |
+| 6 | BPA1 peer-to-peer streaming |
+| 7 | Legacy audio-engine cleanup after replacement paths reach parity |
+
+The roadmap is a plan, not a completion checklist. Check the source tree, recent commits, tests, and current development notes before treating an individual phase as complete.
+
+## Technology
+
+The project uses or is being developed around the following technologies:
+
+- **Kotlin** — Android application and platform integration.
+- **Jetpack Compose** — declarative Android UI.
+- **Rust** — native audio-engine components.
+- **UniFFI** — Rust-to-Kotlin bindings.
+- **Cargo** — Rust workspace and dependency management.
+- **Gradle** — Android build system.
+- **Android SDK and NDK** — Android application and native compilation.
+- **Symphonia** — media-format and decoding library used by the Rust core.
+- **Media3** — inherited playback infrastructure that remains relevant during the migration.
+
+## Repository structure
+
+The main project areas include:
+
+```text
+ReChord/
+├── app/                    # Android application
+├── rust-core/              # Rust audio-engine workspace member
+├── uniffi-bindgen/          # UniFFI binding-generation support
+├── scripts/
+│   ├── build-rust.sh       # Builds the Rust Android library
+│   └── gen-bindings.sh     # Generates Kotlin UniFFI bindings
+├── Cargo.toml              # Rust workspace definition
+├── build.gradle.kts        # Root Gradle configuration
+└── settings.gradle.kts     # Gradle project configuration
+```
+
+Generated native libraries and generated Kotlin bindings are build outputs and may not be present in a fresh checkout.
+
+## Build from source
+
+### Requirements
+
+For the Android application:
+
+- Android Studio.
+- JDK 17.
+- Android SDK and the platform/build tools required by the project.
+- Android NDK.
+- CMake 3.22.1, as configured by the Android build.
+
+For the Rust Android library:
+
+- Rust toolchain installed through `rustup`.
+- `cargo-ndk`.
+- The Rust Android target for the ABI being built.
+- `ANDROID_NDK_HOME` pointing to the installed Android NDK.
+- `curl`, `sha256sum`, `tar`, and CMake for the Rust build script's pinned Opus dependency setup.
+
+Use the SDK/NDK versions compatible with the checked-out project configuration. Requirements may change as the project evolves.
+
+### 1. Clone this repository
+
+```bash
+git clone https://github.com/Myst555/ReChord.git
+cd ReChord
+```
+
+### 2. Configure the Android NDK
+
+Set `ANDROID_NDK_HOME` to the NDK directory installed through Android Studio.
+
+Example on Linux:
+
+```bash
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/<installed-ndk-version>"
+```
+
+On Windows, run the shell scripts from a compatible Bash environment and make sure the NDK path is accessible from that environment.
+
+### 3. Build the Rust library
+
+The Rust build script's default ABI is `arm64-v8a`:
+
+```bash
+./scripts/build-rust.sh
+```
+
+To build for 32-bit ARM:
+
+```bash
+DAZZIT_ABI=armeabi-v7a ./scripts/build-rust.sh
+```
+
+The script places the native library under the corresponding application JNI library directory:
+
+```text
+app/src/main/jniLibs/<abi>/libdazzit_core.so
+```
+
+**ABI limitation:** The Rust build script currently supports `arm64-v8a` and `armeabi-v7a`. The Android Gradle configuration also lists `x86_64`, but the Rust script does not currently build the Rust library for that ABI. Do not assume that an x86_64 emulator build contains the Rust engine.
+
+### 4. Generate Kotlin bindings
+
+Build the Rust library first, then run:
+
+```bash
+./scripts/gen-bindings.sh
+```
+
+The generated Kotlin bindings are written to:
+
+```text
+app/src/generated/kotlin/
+```
+
+Regenerate the bindings after changing the exported Rust API.
+
+### 5. Build the Android application
+
+Development debug build:
+
+```bash
+./gradlew :app:assembleDevDebug
+```
+
+Production-flavor debug build:
+
+```bash
+./gradlew :app:assembleProdDebug
+```
+
+A release build may require signing configuration. Check `app/build.gradle.kts` and the repository's signing example/configuration files before attempting a signed release.
+
+> [!NOTE]
+> These commands describe the repository's documented build workflow. They are not a claim that a clean build has been tested on every operating system, NDK version, or ABI.
+
+## Rust development checks
+
+Run these commands from the repository root:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+These commands check Rust formatting, lint the workspace, and run Rust tests. They do not replace Android compilation, device testing, or end-to-end playback verification.
+
+## Testing and verification
+
+A successful Rust compilation by itself does not establish that the Android audio path works correctly.
+
+For changes affecting the audio engine, use the relevant checks:
+
+- Rust formatting, Clippy, and workspace tests.
+- Android Kotlin compilation and applicable unit tests.
+- APK assembly for the intended ABI.
+- Installation and runtime testing on a real device or supported emulator.
+- Playback tests for the affected codecs and output paths.
+- Log inspection for crashes, decoder errors, output failures, and USB lifecycle issues.
+
+Depending on the change, also test:
+
+- Seeking and track transitions.
+- Gapless playback and format changes.
+- USB DAC connection, disconnection, and reconnection.
+- Sample-rate negotiation and output-format reporting.
+- Buffer underruns and long-duration playback.
+- DSD output mode and DAC capability handling.
+- EQ/DSP state and its effect on fidelity reporting.
+
+Do not describe a playback path as verified unless it has been tested on the relevant target.
+
+## Development notes
+
+The migration plan is intentionally conservative because the inherited playback stack has responsibilities beyond decoding and audio output. Queue management, media sessions, crossfade, AutoMix, streaming resolution, and fallback playback may depend on existing Media3 components.
+
+The legacy path should only be removed after the corresponding Rust path has demonstrated functional parity for the use cases it replaces. A staged migration is preferred over removing multiple established playback components at once.
+
+## Credits and upstream attribution
+
+This repository contains work from multiple projects and contributors. Their work remains credited to its respective authors.
+
+- **[BitChord](https://github.com/TeamBitChord/BitChord)** — Original application foundation and upstream project.
+- **[ReChord](https://github.com/dabestakoh/ReChord)** — Intermediate fork from which this repository descends. Its existing changes and contributions remain attributable to its maintainers and contributors.
+- **[Dazz It!](https://github.com/androidoreo8/Dazz-It-)** — Rust audio-engine codebase used as the basis for the Rust integration in this fork; MIT License.
+- **[UniFFI](https://github.com/mozilla/uniffi-rs)** — Rust foreign-function interface and binding-generation tooling.
+- **[Symphonia](https://github.com/pdeljanov/Symphonia)** — Rust media-format and decoding library.
+- **Other upstream and third-party contributors** — See the upstream repositories, source-file notices, and [`NOTICE`](NOTICE).
+
+This list is not a replacement for the full copyright and license notices included with the source code.
+
+## Licensing
+
+The inherited application code is distributed under the **GNU General Public License v3.0 (GPL-3.0)**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+The Rust audio-engine code derived from Dazz It! is identified as MIT-licensed in the integration plan. Its applicable copyright and license notices must be retained. MIT-licensed code can be incorporated into a GPL-3.0 project while preserving the MIT notice; the combined project remains subject to the applicable GPL-3.0 distribution requirements.
+
+Individual dependencies and inherited components may carry additional license terms. Review their own license files and notices before redistributing modified builds.
+
+### Independence and trademarks
+
+This repository is an independently maintained fork. It is not an official release of BitChord or the intermediate ReChord project, and it is not affiliated with, endorsed by, or sponsored by their maintainers.
+
+Project names, product names, logos, and trademarks remain the property of their respective owners. Their use here identifies project lineage or compatible technologies and does not imply endorsement.
+
+## Contributing
+
+Contributions and technical feedback are welcome.
+
+Before submitting changes:
+
+1. Review the existing project structure and relevant development notes.
+2. Identify whether the change affects inherited application code, the Rust engine, or the Kotlin/Rust boundary.
+3. Preserve upstream attribution and third-party license notices.
+4. Keep changes focused and avoid removing legacy playback paths before replacement paths are verified.
+5. Run the checks relevant to the changed code.
+6. Include device model, Android version, ABI, DAC model (if applicable), logs, and reproduction steps when reporting audio issues.
+
+When modifying the Rust API, update the UniFFI-exported interface and regenerate the Kotlin bindings rather than introducing a handwritten JNI interface for new functionality.
+
+## Disclaimer
+
+This project is provided as open-source software. Audio output behavior depends on the Android device, operating-system audio stack, DAC, connection method, source format, and application configuration. A displayed fidelity status is only as reliable as the facts available to the application and the checks implemented by the current version.
+
+---
+
+<div align="center">
+
+**Myst555/ReChord**
+
+*An independent continuation of the BitChord → ReChord project lineage.*
+
+</div>
