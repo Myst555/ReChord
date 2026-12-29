@@ -146,9 +146,18 @@ pub enum OutputStatus {
 pub enum PlaybackState {
     Stopped,
     Buffering,
-    RenegotiatingHardware { target_format: AudioFormat },
-    Playing { position_ms: u64, duration_ms: u64 },
-    Paused { position_ms: u64 },
+    RenegotiatingHardware {
+        target_format: AudioFormat,
+        position_ms: u64,
+        duration_ms: u64,
+    },
+    Playing {
+        position_ms: u64,
+        duration_ms: u64,
+    },
+    Paused {
+        position_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]

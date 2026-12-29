@@ -1,3 +1,23 @@
+// Copyright (C) 2026 Dazz It! contributors. SPDX-License-Identifier: MIT
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 //! Unified read-only Symphonia PCM decoder for Tier C (managed mixer) and DSP paths.
 //!
 //! Strictly decoding only: never touches `fidelity.rs` or sets `OutputStatus`.
@@ -49,6 +69,16 @@ pub struct DecodeSession {
     /// Current playback cursor measured in decoded frames.
     position_frames: u64,
     eof: bool,
+}
+
+impl std::fmt::Debug for DecodeSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodeSession")
+            .field("format", &self.format)
+            .field("position_frames", &self.position_frames)
+            .field("eof", &self.eof)
+            .finish()
+    }
 }
 
 impl DecodeSession {
@@ -135,28 +165,27 @@ impl DecodeSession {
             if let Some(cookie) = params.extra_data.as_deref().filter(|v| v.len() >= 24) {
                 (u16::from(cookie[5]), cookie[9])
             } else {
-                (
-                    dparams
-                        .bits_per_sample
-                        .or(params.bits_per_sample)
-                        .unwrap_or(16) as u16,
-                    dparams.channels.map_or(2, |c| c.count()) as u8,
-                )
+                let bits = dparams.bits_per_sample.or(params.bits_per_sample);
+                let ch = dparams.channels.map(|c| c.count());
+                match (bits, ch) {
+                    (Some(bits), Some(ch)) => (bits as u16, ch as u8),
+                    _ => return Err(decode_err("Missing ALAC bit depth or channel count")),
+                }
             }
         } else {
-            (
-                dparams
-                    .bits_per_sample
-                    .or(params.bits_per_sample)
-                    .unwrap_or(16) as u16,
-                dparams.channels.map_or(2, |c| c.count()) as u8,
-            )
+            let bits = dparams.bits_per_sample.or(params.bits_per_sample);
+            let ch = dparams.channels.map(|c| c.count());
+            match (bits, ch) {
+                (Some(bits), Some(ch)) => (bits as u16, ch as u8),
+                _ => return Err(decode_err("Missing bit depth or channel count")),
+            }
         };
 
-        let sample_rate = dparams.sample_rate.or(params.sample_rate).unwrap_or(0);
-        if sample_rate == 0 || channels == 0 {
-            return Err(decode_err("Invalid sample rate or channel count"));
-        }
+        let sample_rate = dparams.sample_rate.or(params.sample_rate);
+        let sample_rate = match sample_rate {
+            Some(rate) if rate > 0 => rate,
+            _ => return Err(decode_err("Missing or invalid sample rate")),
+        };
 
         let total_frames = dparams.n_frames.or(params.n_frames);
         let duration_ms =
@@ -240,6 +269,9 @@ impl DecodeSession {
         self.decoder.reset();
         self.pending.clear();
         self.eof = false;
+        // Symphonia returns `actual_ts` in the track's time base. For PCM audio
+        // tracks the time base denominator is the sample rate, so `actual_ts`
+        // is already a decoded frame position.
         self.position_frames = seeked.actual_ts;
         Ok(self.position_ms())
     }
@@ -364,5 +396,60 @@ mod tests {
 
         let after = session.read_f32(512).unwrap();
         assert_eq!(after.len(), 512 * 2);
+    }
+
+    #[test]
+    fn unsupported_codec_is_rejected() {
+        // Build a WAV with an unsupported PCM codec tag (e.g. Microsoft ADPCM = 2).
+        let sample_rate = 44_100u32;
+        let channels = 2u16;
+        let bits = 4u16;
+        let block_align = channels * (bits / 8);
+        let frames = 1000u32;
+        let data_len = frames * u32::from(block_align);
+        let mut buf = Vec::with_capacity(44 + data_len as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_len).to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes()); // Microsoft ADPCM (unsupported)
+        buf.extend_from_slice(&channels.to_le_bytes());
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
+        buf.extend_from_slice(&block_align.to_le_bytes());
+        buf.extend_from_slice(&bits.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_len.to_le_bytes());
+        buf.resize(44 + data_len as usize, 0);
+
+        let err = DecodeSession::from_source(Box::new(Cursor::new(buf)), Some("wav")).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("not yet enabled")
+                || msg.contains("unsupported")
+                || msg.contains("codec")
+                || msg.contains("malformed"),
+            "unexpected error message: {msg}"
+        );
+    }
+
+    #[test]
+    fn corrupted_file_is_rejected() {
+        let garbage = vec![0u8; 64];
+        let err =
+            DecodeSession::from_source(Box::new(Cursor::new(garbage)), Some("wav")).unwrap_err();
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn empty_wav_has_zero_frames() {
+        let wav = make_wav_bytes(44_100, 0);
+        let mut session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
+        assert_eq!(session.format().total_frames, Some(0));
+        assert_eq!(session.format().duration_ms, Some(0));
+        assert!(session.read_f32(1_024).unwrap().is_empty());
+        assert!(session.is_eof());
     }
 }

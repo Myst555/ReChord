@@ -1,3 +1,23 @@
+// Copyright (C) 2026 Dazz It! contributors. SPDX-License-Identifier: MIT
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 //! Hardware renegotiation state machine (BRIEF.md section 4).
 //!
 //! This is a PURE function: give it the current state and an event, it
@@ -45,29 +65,47 @@ pub fn transition(state: &PlaybackState, event: &Event) -> Transition {
     use PlaybackState::*;
 
     match (state, event) {
-        (Playing { .. }, Event::FormatChange { target }) => Transition {
+        (
+            Playing {
+                position_ms,
+                duration_ms,
+            },
+            Event::FormatChange { target },
+        ) => Transition {
             next: RenegotiatingHardware {
                 target_format: *target,
+                position_ms: *position_ms,
+                duration_ms: *duration_ms,
             },
             effects: vec![PauseBufferDrain, TearDownOutput, RequestFormat(*target)],
         },
-        (RenegotiatingHardware { .. }, Event::HardwareLocked) => Transition {
-            // duration is filled in by the engine once the track is known
+        (
+            RenegotiatingHardware {
+                position_ms,
+                duration_ms,
+                ..
+            },
+            Event::HardwareLocked,
+        ) => Transition {
             next: Playing {
-                position_ms: 0,
-                duration_ms: 0,
+                position_ms: *position_ms,
+                duration_ms: *duration_ms,
             },
             effects: vec![ReevaluateFidelity, ResumeBufferDrain],
         },
         (
-            RenegotiatingHardware { .. },
+            RenegotiatingHardware {
+                position_ms,
+                duration_ms,
+                ..
+            },
             Event::HardwareFailed {
                 fallback_available: true,
             },
         ) => Transition {
             next: Playing {
-                position_ms: 0,
-                duration_ms: 0,
+                position_ms: *position_ms,
+                duration_ms: *duration_ms,
             },
             effects: vec![UseFallbackOutput, ReevaluateFidelity, ResumeBufferDrain],
         },
@@ -115,6 +153,8 @@ mod tests {
     fn renegotiating() -> PlaybackState {
         PlaybackState::RenegotiatingHardware {
             target_format: hi(),
+            position_ms: 1000,
+            duration_ms: 200_000,
         }
     }
 
@@ -137,7 +177,10 @@ mod tests {
         let t = transition(&renegotiating(), &Event::HardwareLocked);
         assert!(matches!(
             t.next,
-            PlaybackState::Playing { position_ms: 0, .. }
+            PlaybackState::Playing {
+                position_ms: 1000,
+                duration_ms: 200_000,
+            }
         ));
         assert_eq!(
             t.effects,
