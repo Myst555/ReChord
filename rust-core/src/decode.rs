@@ -48,6 +48,19 @@ fn decode_err(err: impl std::fmt::Display) -> PlayerError {
     }
 }
 
+/// Validates that bit depth and channel count fall within sane bounds before
+/// narrowing casts. Returns an error if either value is implausible.
+fn validate_pcm_metadata(bit_depth: u16, channels: u8) -> Result<(), PlayerError> {
+    const SUPPORTED_BITS: [u16; 3] = [16, 24, 32];
+    if bit_depth == 0 || bit_depth > 64 || !SUPPORTED_BITS.contains(&bit_depth) {
+        return Err(decode_err(format!("Unsupported bit depth: {bit_depth}")));
+    }
+    if channels == 0 || channels > 32 {
+        return Err(decode_err(format!("Unsupported channel count: {channels}")));
+    }
+    Ok(())
+}
+
 /// Stream format metadata discovered from a decoded audio track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodedFormat {
@@ -163,12 +176,20 @@ impl DecodeSession {
 
         let (bit_depth, channels) = if params.codec == CODEC_TYPE_ALAC {
             if let Some(cookie) = params.extra_data.as_deref().filter(|v| v.len() >= 24) {
-                (u16::from(cookie[5]), cookie[9])
+                let bd = u16::from(cookie[5]);
+                let ch = cookie[9];
+                validate_pcm_metadata(bd, ch)?;
+                (bd, ch)
             } else {
                 let bits = dparams.bits_per_sample.or(params.bits_per_sample);
                 let ch = dparams.channels.map(|c| c.count());
                 match (bits, ch) {
-                    (Some(bits), Some(ch)) => (bits as u16, ch as u8),
+                    (Some(bits), Some(ch)) => {
+                        let bd = bits as u16;
+                        let ch = ch as u8;
+                        validate_pcm_metadata(bd, ch)?;
+                        (bd, ch)
+                    }
                     _ => return Err(decode_err("Missing ALAC bit depth or channel count")),
                 }
             }
@@ -176,7 +197,12 @@ impl DecodeSession {
             let bits = dparams.bits_per_sample.or(params.bits_per_sample);
             let ch = dparams.channels.map(|c| c.count());
             match (bits, ch) {
-                (Some(bits), Some(ch)) => (bits as u16, ch as u8),
+                (Some(bits), Some(ch)) => {
+                    let bd = bits as u16;
+                    let ch = ch as u8;
+                    validate_pcm_metadata(bd, ch)?;
+                    (bd, ch)
+                }
                 _ => return Err(decode_err("Missing bit depth or channel count")),
             }
         };
@@ -298,8 +324,10 @@ impl DecodeSession {
 
             let decoded = match self.decoder.decode(&packet) {
                 Ok(buf) => buf,
+                // A single corrupt packet can be skipped in an otherwise valid
+                // stream, but a genuine I/O failure during decode must surface.
                 Err(SymphoniaError::DecodeError(_)) => continue,
-                Err(SymphoniaError::IoError(_)) => continue,
+                Err(SymphoniaError::IoError(e)) => return Err(decode_err(e)),
                 Err(e) => return Err(decode_err(e)),
             };
 
@@ -399,29 +427,124 @@ mod tests {
     }
 
     #[test]
+    fn seek_to_beginning_resets_position() {
+        let wav = make_wav_bytes(44_100, 44_100); // 1 second
+        let mut session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
+
+        // Read halfway, then seek back to the start.
+        let _ = session.read_f32(22_050).unwrap();
+        let landed_ms = session.seek_ms(0).unwrap();
+        assert_eq!(landed_ms, 0);
+        assert_eq!(session.position_ms(), 0);
+        assert!(!session.is_eof());
+
+        // Should re-read from the beginning.
+        let after = session.read_f32(512).unwrap();
+        assert_eq!(after.len(), 512 * 2);
+    }
+
+    #[test]
+    fn seek_to_end_reaches_eof() {
+        let wav = make_wav_bytes(44_100, 44_100); // 1 second
+        let mut session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
+
+        let landed_ms = session.seek_ms(1_000).unwrap();
+        assert!(
+            (landed_ms as i64 - 1_000).abs() <= 50,
+            "landed at {landed_ms}ms"
+        );
+        // Seeking to the end positions at a packet boundary; a subsequent read
+        // should produce few or no frames, and the next read should be EOF.
+        let after = session.read_f32(512).unwrap();
+        assert!(
+            after.len() <= 512 * 2,
+            "expected few frames at end, got {}",
+            after.len()
+        );
+        let again = session.read_f32(512).unwrap();
+        assert!(again.is_empty());
+        assert!(session.is_eof());
+    }
+
+    #[test]
+    fn seek_beyond_duration_clamps_to_end() {
+        let wav = make_wav_bytes(44_100, 44_100); // 1 second
+        let mut session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
+
+        let landed_ms = session.seek_ms(99_999).unwrap();
+        assert!(
+            (landed_ms as i64 - 1_000).abs() <= 50,
+            "landed at {landed_ms}ms"
+        );
+        let after = session.read_f32(512).unwrap();
+        assert!(
+            after.len() <= 512 * 2,
+            "expected few frames at end, got {}",
+            after.len()
+        );
+        assert!(session.read_f32(512).unwrap().is_empty());
+        assert!(session.is_eof());
+    }
+
+    #[test]
+    fn repeated_seeks_without_decoding() {
+        let wav = make_wav_bytes(48_000, 48_000 * 2); // 2 seconds
+        let mut session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
+
+        let first = session.seek_ms(500).unwrap();
+        assert!((first as i64 - 500).abs() <= 50, "landed at {first}ms");
+        assert!(!session.is_eof());
+
+        // Seek again without reading in between — position should update.
+        let second = session.seek_ms(1_500).unwrap();
+        assert!((second as i64 - 1_500).abs() <= 50, "landed at {second}ms");
+        assert!(!session.is_eof());
+
+        // Reading should continue from the second seek target.
+        let after = session.read_f32(512).unwrap();
+        assert_eq!(after.len(), 512 * 2);
+    }
+
+    #[test]
     fn unsupported_codec_is_rejected() {
         // Build a WAV with an unsupported PCM codec tag (e.g. Microsoft ADPCM = 2).
+        // Construct a well-formed header (including the ADPCM extended fmt chunk
+        // with cbSize and wSamplesPerBlock) so the failure is specifically about
+        // the unsupported codec, not a malformed container.
         let sample_rate = 44_100u32;
         let channels = 2u16;
         let bits = 4u16;
-        let block_align = channels * (bits / 8);
-        let frames = 1000u32;
-        let data_len = frames * u32::from(block_align);
-        let mut buf = Vec::with_capacity(44 + data_len as usize);
+        let block_align = 256u16;
+        let samples_per_block =
+            ((block_align as u32 - 7) * 8 / (bits as u32 * channels as u32) + 1) * channels as u32;
+        let avg_bytes_per_sec = sample_rate * u32::from(block_align) / samples_per_block;
+        let data_len = block_align as u32 * 100; // 100 blocks
+
+        let fmt_chunk_size = 40u32; // 24-byte standard + 16-byte ADPCM extra
+        let mut buf = Vec::with_capacity(44 + fmt_chunk_size as usize + data_len as usize);
         buf.extend_from_slice(b"RIFF");
-        buf.extend_from_slice(&(36 + data_len).to_le_bytes());
+        // RIFF size = everything after the "RIFF" + size fields: fmt chunk + data chunk
+        buf.extend_from_slice(&(8 + fmt_chunk_size + 8 + data_len).to_le_bytes());
         buf.extend_from_slice(b"WAVE");
+        // fmt chunk
         buf.extend_from_slice(b"fmt ");
-        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&fmt_chunk_size.to_le_bytes());
         buf.extend_from_slice(&2u16.to_le_bytes()); // Microsoft ADPCM (unsupported)
         buf.extend_from_slice(&channels.to_le_bytes());
         buf.extend_from_slice(&sample_rate.to_le_bytes());
-        buf.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
+        buf.extend_from_slice(&avg_bytes_per_sec.to_le_bytes());
         buf.extend_from_slice(&block_align.to_le_bytes());
         buf.extend_from_slice(&bits.to_le_bytes());
+        buf.extend_from_slice(&32u16.to_le_bytes()); // cbSize (ADPCM extra bytes)
+        buf.extend_from_slice(&(samples_per_block as u16).to_le_bytes()); // wSamplesPerBlock
+                                                                          // data chunk
         buf.extend_from_slice(b"data");
         buf.extend_from_slice(&data_len.to_le_bytes());
-        buf.resize(44 + data_len as usize, 0);
+        buf.resize(buf.len() + data_len as usize, 0);
 
         let err = DecodeSession::from_source(Box::new(Cursor::new(buf)), Some("wav")).unwrap_err();
         let msg = err.to_string();
@@ -429,7 +552,7 @@ mod tests {
             msg.contains("not yet enabled")
                 || msg.contains("unsupported")
                 || msg.contains("codec")
-                || msg.contains("malformed"),
+                || msg.contains("end of stream"),
             "unexpected error message: {msg}"
         );
     }

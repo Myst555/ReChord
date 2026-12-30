@@ -196,7 +196,13 @@ mod tests {
                 fallback_available: true,
             },
         );
-        assert!(matches!(t.next, PlaybackState::Playing { .. }));
+        assert!(matches!(
+            t.next,
+            PlaybackState::Playing {
+                position_ms: 1000,
+                duration_ms: 200_000,
+            }
+        ));
         assert!(t.effects.contains(&Effect::UseFallbackOutput));
         assert!(t.effects.contains(&Effect::ReevaluateFidelity));
     }
