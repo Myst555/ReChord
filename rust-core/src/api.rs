@@ -1736,6 +1736,8 @@ pub struct DecodedTrackFormat {
     pub sample_rate: u32,
     pub channels: u8,
     pub bit_depth: u16,
+    /// Total decoded frames, if known. `None` for streams without a fixed length.
+    pub total_frames: Option<u64>,
     pub duration_ms: u64,
 }
 
@@ -1747,6 +1749,18 @@ pub struct RustDecoder {
 
 #[uniffi::export]
 impl RustDecoder {
+    /// Opens a local audio file path for decoding.
+    #[uniffi::constructor]
+    pub fn open_path(path: String) -> Result<Self, PlayerError> {
+        Ok(Self {
+            inner: Mutex::new(crate::decode::DecodeSession::open_path(
+                std::path::Path::new(&path),
+            )?),
+        })
+    }
+
+    /// Opens a raw file descriptor (Android `ParcelFileDescriptor.detachFd()`).
+    /// Takes ownership of `input_fd` on Unix/Android.
     #[uniffi::constructor]
     pub fn open_fd(input_fd: i32, hint_ext: String) -> Result<Self, PlayerError> {
         let ext = if hint_ext.is_empty() {
@@ -1765,6 +1779,7 @@ impl RustDecoder {
             sample_rate: f.sample_rate,
             channels: f.channels,
             bit_depth: f.bit_depth,
+            total_frames: f.total_frames,
             duration_ms: f.duration_ms.unwrap_or(0),
         }
     }
