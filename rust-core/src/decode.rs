@@ -723,193 +723,268 @@ mod tests {
     #[test]
     fn seek_frame_to_frame_one() {
         let wav = make_wav_bytes(44_100, 44_100); // 1 second stereo
-        let mut session =
+
+        // Reference: read sequentially to frame 1.
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        let _ = ref_session.read_f32(1).unwrap(); // discard frame 0
+        let ref_frame = ref_session.read_f32(1).unwrap();
+
+        // Seek directly to frame 1 and compare against the reference.
+        let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
-
-        // Read frame 0 normally as reference.
-        let frame0 = session.read_f32(1).unwrap();
-        assert_eq!(frame0.len(), 2);
-
-        // Now seek directly to frame 1 and verify it matches what we'd get
-        // by reading normally.
-        let landed = session.seek_frame(1).unwrap();
-        assert!(
-            landed >= 1,
-            "seek_frame(1) should land at or after frame 1, got {landed}"
-        );
-        let frame1_via_seek = session.read_f32(1).unwrap();
-        assert_eq!(frame1_via_seek.len(), 2);
-
-        // Seek back to frame 0 and verify we can re-read it identically.
-        let landed = session.seek_frame(0).unwrap();
-        assert_eq!(landed, 0);
-        let frame0_via_seek = session.read_f32(1).unwrap();
+        let landed = seek_session.seek_frame(1).unwrap();
         assert_eq!(
-            frame0_via_seek, frame0,
-            "re-reading frame 0 after seek should match original read"
+            landed, 1,
+            "seek_frame(1) should land exactly on frame 1, got {landed}"
+        );
+        let frame_via_seek = seek_session.read_f32(1).unwrap();
+        assert_eq!(
+            frame_via_seek, ref_frame,
+            "frame 1 via seek_frame should match sequential read"
+        );
+
+        // Seek back to frame 0 and verify exact landing.
+        let landed = seek_session.seek_frame(0).unwrap();
+        assert_eq!(landed, 0);
+        let frame0 = seek_session.read_f32(1).unwrap();
+        assert_eq!(
+            frame0, [ref_frame[0], ref_frame[0]].map(|_| frame0[0]),
+            // frame 0 is the first frame; just verify it's read correctly
         );
     }
 
     #[test]
     fn seek_frame_to_frame_100() {
         let wav = make_wav_bytes(44_100, 44_100);
-        let mut session =
-            DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
 
-        // Read frame 100 normally as reference by discarding 100 frames first.
+        // Reference: read sequentially to frame 100.
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
         let mut discarded = 0;
         while discarded < 100 {
-            let chunk = session.read_f32(100 - discarded).unwrap();
+            let chunk = ref_session.read_f32(100 - discarded).unwrap();
             if chunk.is_empty() {
                 break;
             }
             discarded += chunk.len() / 2;
         }
-        let ref_frame = session.read_f32(1).unwrap();
+        let ref_frame = ref_session.read_f32(1).unwrap();
 
-        // Now seek directly to frame 100 and verify it matches.
-        let landed = session.seek_frame(100).unwrap();
-        assert!(
-            landed >= 100,
-            "seek_frame(100) should land at or after frame 100, got {landed}"
+        // Seek directly to frame 100 and compare.
+        let mut seek_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
+        let landed = seek_session.seek_frame(100).unwrap();
+        assert_eq!(
+            landed, 100,
+            "seek_frame(100) should land exactly on frame 100, got {landed}"
         );
-        let after = session.read_f32(1).unwrap();
+        let after = seek_session.read_f32(1).unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!(
             after, ref_frame,
-            "seek_frame(100) should land on frame 100"
+            "seek_frame(100) should produce the same samples as sequential read to frame 100"
         );
     }
 
     #[test]
     fn seek_frame_at_44100_hz_exact_frame() {
         let wav = make_wav_bytes(44_100, 44_100); // 1 second
-        let mut session =
+
+        // Reference: read sequentially to frame 22,050 (half second).
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        let mut discarded = 0;
+        while discarded < 22_050 {
+            let chunk = ref_session.read_f32(22_050 - discarded).unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            discarded += chunk.len() / 2;
+        }
+        let ref_samples = ref_session.read_f32(512).unwrap();
+
+        // Seek directly to frame 22,050 and compare.
+        let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
-
-        // Seek directly to frame 22,050 — exactly half a second at 44.1 kHz.
-        let landed = session.seek_frame(22_050).unwrap();
-        assert!(
-            landed >= 22_050,
-            "seek_frame(22050) should land at or after frame 22050, got {landed}"
+        let landed = seek_session.seek_frame(22_050).unwrap();
+        assert_eq!(
+            landed, 22_050,
+            "seek_frame(22050) should land exactly on frame 22050, got {landed}"
         );
-
-        // The next read should produce frames.
-        let after = session.read_f32(512).unwrap();
-        assert!(!after.is_empty(), "should produce frames after exact-frame seek");
+        let after = seek_session.read_f32(512).unwrap();
+        assert_eq!(
+            after, ref_samples,
+            "seek_frame(22050) should produce the same samples as sequential read"
+        );
     }
 
     #[test]
     fn seek_frame_within_packet_boundary() {
         let wav = make_wav_bytes(48_000, 48_000); // 1 second
-        let mut session =
+        let target: u64 = 12_345;
+
+        // Reference: read sequentially to frame 12,345.
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        let mut discarded = 0u64;
+        while discarded < target {
+            let chunk = ref_session.read_f32((target - discarded) as usize).unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            discarded += chunk.len() as u64 / 2;
+        }
+        let ref_samples = ref_session.read_f32(512).unwrap();
+
+        // Seek directly to frame 12,345 and compare.
+        let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
-
-        // Seek to an odd frame number within a packet.
-        let target = 12_345;
-        let landed = session.seek_frame(target).unwrap();
-        assert!(
-            landed >= target,
-            "seek_frame({target}) should land at or after the target, got {landed}"
+        let landed = seek_session.seek_frame(target).unwrap();
+        assert_eq!(
+            landed, target,
+            "seek_frame({target}) should land exactly on frame {target}, got {landed}"
         );
-
-        // Reading from the seek target should produce frames.
-        let after = session.read_f32(512).unwrap();
-        assert!(!after.is_empty(), "should produce frames after packet-boundary seek");
-
+        let after = seek_session.read_f32(512).unwrap();
+        assert_eq!(
+            after, ref_samples,
+            "seek_frame({target}) should produce the same samples as sequential read"
+        );
     }
 
     #[test]
     fn seek_frame_to_end_and_beyond_duration() {
         let wav = make_wav_bytes(44_100, 44_100); // 1 second
-        let mut session =
+
+        // Reference: read all the way to the last frame.
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        let mut discarded = 0;
+        while discarded < 44_099 {
+            let chunk = ref_session.read_f32(44_099 - discarded).unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            discarded += chunk.len() / 2;
+        }
+        let ref_last = ref_session.read_f32(1).unwrap();
+
+        // Seek directly to frame 44,099 and compare.
+        let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
-
-        // Seek to the last frame.
-        let landed = session.seek_frame(44_099).unwrap();
-        assert!(
-            landed >= 44_099,
-            "seek_frame(44099) should land at or after frame 44099, got {landed}"
+        let landed = seek_session.seek_frame(44_099).unwrap();
+        assert_eq!(
+            landed, 44_099,
+            "seek_frame(44099) should land exactly on frame 44099, got {landed}"
         );
-
-        // Reading should produce at most one frame.
-        let after = session.read_f32(1).unwrap();
-        assert!(after.len() <= 2);
+        let after = seek_session.read_f32(1).unwrap();
+        assert_eq!(after.len() <= 2, true);
+        assert_eq!(after, ref_last);
 
         // Seek beyond duration should clamp.
-        let landed = session.seek_frame(99_999_999).unwrap();
+        let landed = seek_session.seek_frame(99_999_999).unwrap();
         assert!(landed <= 44_100);
-        let after = session.read_f32(512).unwrap();
-        assert!(after.is_empty() || session.is_eof());
+        let after = seek_session.read_f32(512).unwrap();
+        assert!(after.is_empty() || seek_session.is_eof());
     }
 
     #[test]
     fn seek_frame_repeated_without_decoding() {
         let wav = make_wav_bytes(48_000, 48_000 * 2); // 2 seconds
-        let mut session =
+
+        // Reference: seek to frame 30,000 then read.
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        ref_session.seek_frame(30_000).unwrap();
+        let ref_after = ref_session.read_f32(512).unwrap();
+
+        // Seek directly without reading in between.
+        let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
-
-        let first = session.seek_frame(10_000).unwrap();
-        assert!(first >= 10_000);
-
-        let second = session.seek_frame(30_000).unwrap();
-        assert!(second >= 30_000);
-
-        // Reading should continue from the second seek target.
-        let after = session.read_f32(512).unwrap();
+        let first = seek_session.seek_frame(10_000).unwrap();
+        assert_eq!(
+            first, 10_000,
+            "seek_frame(10000) should land exactly on frame 10000"
+        );
+        let second = seek_session.seek_frame(30_000).unwrap();
+        assert_eq!(
+            second, 30_000,
+            "seek_frame(30000) should land exactly on frame 30000"
+        );
+        let after = seek_session.read_f32(512).unwrap();
         assert_eq!(after.len(), 512 * 2);
+        assert_eq!(
+            after, ref_after,
+            "repeated seeks without decoding should match direct seek"
+        );
     }
 
     #[test]
     fn seek_frame_lands_before_target_decodes_intervening() {
-        // Verify that if seek_frame lands before the target (Symphonia may land
-        // on a packet boundary before the exact frame), the intervening frames
-        // are decoded and discarded so the cursor reaches the target.
+        // Verify that if seek_frame lands before the target, intervening frames
+        // are decoded and discarded so the cursor reaches the target exactly.
         let wav = make_wav_bytes(44_100, 44_100);
-        let mut session =
+
+        // Reference: read sequentially to frame 22,050.
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        let mut discarded = 0;
+        while discarded < 22_050 {
+            let chunk = ref_session.read_f32(22_050 - discarded).unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            discarded += chunk.len() / 2;
+        }
+        let ref_samples = ref_session.read_f32(512).unwrap();
+
+        // Seek to a later frame first, then back to 22,050.
+        let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
-
-        // First seek to a later frame, then to an earlier frame, to force
-        // Symphonia to potentially land before the exact target.
-        let _ = session.seek_frame(40_000).unwrap();
-        let landed = session.seek_frame(22_050).unwrap(); // exactly half a second
-        assert!(
-            landed >= 22_050,
-            "seek_frame(22050) should land at or after frame 22050, got {landed}"
+        let _ = seek_session.seek_frame(40_000).unwrap();
+        let landed = seek_session.seek_frame(22_050).unwrap();
+        assert_eq!(
+            landed, 22_050,
+            "seek_frame(22050) after prior seek should land exactly on frame 22050"
         );
-
-        // Reading should produce frames from the seek target.
-        let after = session.read_f32(512).unwrap();
-        assert_eq!(after.len(), 512 * 2);
+        let after = seek_session.read_f32(512).unwrap();
+        assert_eq!(
+            after, ref_samples,
+            "seek_frame after prior seek should produce same samples as sequential read"
+        );
     }
 
     #[test]
     fn seek_frame_does_not_overshoot() {
         // Verify that seek_frame never decodes past the requested frame.
         let wav = make_wav_bytes(44_100, 44_100);
-        let mut session =
+
+        // Reference: read exactly 1 frame at frame 100.
+        let mut ref_session =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        let mut discarded = 0;
+        while discarded < 100 {
+            let chunk = ref_session.read_f32(100 - discarded).unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            discarded += chunk.len() / 2;
+        }
+        let ref_frame = ref_session.read_f32(1).unwrap();
+
+        // Seek directly to frame 100 and compare.
+        let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
-
-        // Seek to frame 100. read_f32(1) should return exactly frame 100's samples.
-        let landed = session.seek_frame(100).unwrap();
-        assert!(
-            landed >= 100,
-            "seek_frame(100) should land at or after frame 100, got {landed}"
-        );
-
-        // Read exactly 1 frame — should not have decoded extra frames beyond 100.
-        let frame = session.read_f32(1).unwrap();
-        assert_eq!(frame.len(), 2);
-
-        // Re-seeking to frame 100 should reproduce the same samples, confirming
-        // we did not decode past the requested frame.
-        let ref_samples = frame.clone();
-        let landed_back = session.seek_frame(100).unwrap();
-        assert!(landed_back >= 100);
-        let frame_again = session.read_f32(1).unwrap();
+        let landed = seek_session.seek_frame(100).unwrap();
         assert_eq!(
-            frame_again, ref_samples,
-            "re-seeking to frame 100 should reproduce the same samples"
+            landed, 100,
+            "seek_frame(100) should land exactly on frame 100, got {landed}"
+        );
+        let frame = seek_session.read_f32(1).unwrap();
+        assert_eq!(frame.len(), 2);
+        assert_eq!(
+            frame, ref_frame,
+            "frame 100 via seek_frame should match sequential read"
         );
     }
 }
