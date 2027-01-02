@@ -35,6 +35,7 @@ open class RustPcmDataSource(
 
     private var decoder: RustDecoder? = null
     private var opened = false
+    private var transferStarted = false
     private var positionBytes = 0L
     private var contentLength = -1L
     private var remainingBytes = -1L
@@ -54,9 +55,24 @@ open class RustPcmDataSource(
     open override fun open(dataSpec: DataSpec): Long {
         closeDecoder()
 
-        // Resolve content:// URIs and open via Rust.
-        decoder = rustDecoderFactory(context, dataSpec.uri)
-            ?: throw java.io.IOException("Rust decoder cannot open ${dataSpec.uri}")
+        // Reset state for a fresh open attempt; a failed reopening must not
+        // leave stale open state from a previous session.
+        opened = false
+        transferStarted = false
+        intraFrameOffset = null
+        pendingBytes = ByteBuffer.allocate(0)
+
+        // Normalize all decoder initialization failures into IOException so the
+        // routing layer can consistently catch them for fallback.
+        val dec = try {
+            rustDecoderFactory(context, dataSpec.uri)
+                ?: throw java.io.IOException("Rust decoder cannot open ${dataSpec.uri}")
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            throw java.io.IOException("Rust decoder cannot open ${dataSpec.uri}", e)
+        }
+        decoder = dec
 
         val fmt = decoder!!.format
         contentLength = when {
@@ -72,25 +88,19 @@ open class RustPcmDataSource(
             else -> contentLength
         }
 
-        // Seek to the requested byte position if non-zero. Media3 callers may
-        // request non-frame-aligned byte positions; we seek to the preceding
-        // frame and record an intra-frame offset so the leading bytes are
-        // discarded on the first read.
-        intraFrameOffset = null
-        pendingBytes = ByteBuffer.allocate(0)
+        // Seek to the requested byte position if non-zero. Use frame-based seek
+        // for frame-accurate positioning, then record any intra-frame byte
+        // offset so the leading bytes are discarded on the first read.
         if (positionBytes > 0 && fmt.sampleRate.toLong() > 0 && fmt.channels.toInt() > 0) {
             val bytesPerFrame = fmt.channels.toLong() * 4L
             val targetFrame = positionBytes / bytesPerFrame
-            // Convert frame position to milliseconds, rounding to avoid
-            // truncation bias toward earlier positions.
-            val targetMs = ((targetFrame * 1000L + fmt.sampleRate.toLong() / 2) /
-                fmt.sampleRate.toLong()).coerceAtLeast(0)
-            decoder!!.seekMs(targetMs)
+            decoder!!.seekFrame(targetFrame)
             val offsetInFrame = (positionBytes % bytesPerFrame).toInt()
             if (offsetInFrame > 0) intraFrameOffset = offsetInFrame
         }
 
         opened = true
+        transferStarted = true
         transferStarted(dataSpec)
         NerdStats.recordSource(dataSpec.key, "RustPcm")
         return contentLength
@@ -202,7 +212,12 @@ open class RustPcmDataSource(
         remainingBytes = -1L
         pendingBytes = ByteBuffer.allocate(0)
         intraFrameOffset = null
-        transferEnded()
+        // Only report transfer end if a transfer was actually started; a failed
+        // open() never calls transferStarted().
+        if (transferStarted) {
+            transferEnded()
+        }
+        transferStarted = false
     }
 
     override fun getUri(): Uri = uri
@@ -245,11 +260,17 @@ open class RustPcmDataSource(
                     lower.endsWith(".alac")
 
                 if (isRustDecodable && uri.scheme == "file") {
-                    val rustSource = rustSourceFactory(context, uri)
-                    transferListener?.let { rustSource.addTransferListener(it) }
+                    var rustSource: RustPcmDataSource? = null
                     return try {
-                        active = rustSource
-                        rustSource.open(dataSpec)
+                        // Create the Rust source and register its transfer
+                        // listener inside the try block so factory initialization
+                        // failures (e.g. non-IOException from UniFFI) also
+                        // trigger fallback.
+                        rustSource = rustSourceFactory(context, uri)
+                        val src = rustSource
+                        transferListener?.let { src.addTransferListener(it) }
+                        active = src
+                        src.open(dataSpec)
                     } catch (e: IOException) {
                         // Rust cannot decode this file (e.g. unsupported codec
                         // despite matching extension). Close the partially
@@ -257,7 +278,15 @@ open class RustPcmDataSource(
                         // DataSource instead of failing playback. The transfer
                         // listener is already registered with `inner` via
                         // addTransferListener(), so avoid re-registering it.
-                        rustSource.close()
+                        rustSource?.close()
+                        active = inner
+                        inner.open(dataSpec)
+                    } catch (e: Exception) {
+                        // Non-IOException failures (e.g. UniFFI errors during
+                        // factory initialization or decoder construction) are
+                        // treated the same way: fall back to the downstream
+                        // DataSource instead of failing playback.
+                        rustSource?.close()
                         active = inner
                         inner.open(dataSpec)
                     }

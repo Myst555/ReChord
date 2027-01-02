@@ -1792,6 +1792,11 @@ impl RustDecoder {
         self.inner.lock().unwrap().seek_ms(position_ms)
     }
 
+    /// Seeks directly to `target_frame`. Returns the actual frame position landed on.
+    pub fn seek_frame(&self, target_frame: u64) -> Result<u64, PlayerError> {
+        self.inner.lock().unwrap().seek_frame(target_frame)
+    }
+
     pub fn position_ms(&self) -> u64 {
         self.inner.lock().unwrap().position_ms()
     }

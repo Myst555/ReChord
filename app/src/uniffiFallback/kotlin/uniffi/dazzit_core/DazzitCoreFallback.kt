@@ -224,6 +224,7 @@ class RustDecoder internal constructor() : AutoCloseable {
     fun format(): DecodedTrackFormat = missingNativeCore()
     fun readF32(maxFrames: UInt): List<Float> = missingNativeCore()
     fun seekMs(positionMs: ULong): ULong = missingNativeCore()
+    fun seekFrame(targetFrame: ULong): ULong = missingNativeCore()
     fun positionMs(): ULong = missingNativeCore()
     fun isEof(): Boolean = missingNativeCore()
     override fun close() = Unit

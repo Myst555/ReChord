@@ -51,6 +51,12 @@ open class RustDecoder internal constructor(
         return decoder!!.seekMs(positionMs.toULong()).toLong()
     }
 
+    /** Seek directly to [targetFrame]; returns the actual frame position landed on. */
+    open fun seekFrame(targetFrame: Long): Long {
+        require(targetFrame >= 0) { "targetFrame must be non-negative, got $targetFrame" }
+        return decoder!!.seekFrame(targetFrame.toULong()).toLong()
+    }
+
     /** Current decode position (ms). */
     open val positionMs: Long
         get() = decoder!!.positionMs().toLong()

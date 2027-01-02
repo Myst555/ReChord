@@ -59,6 +59,8 @@ class RustPcmDataSourceRoutingTest {
         private val shouldFailOpen: Boolean = false,
         private val openResult: Long = 1024L,
     ) : RustPcmDataSource(context, uri!!) {
+        var wasClosed = false
+
         override fun open(dataSpec: DataSpec): Long {
             if (shouldFailOpen) throw IOException("Rust decoder cannot open")
             return openResult
@@ -66,7 +68,9 @@ class RustPcmDataSourceRoutingTest {
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int = 0
 
-        override fun close() {}
+        override fun close() {
+            wasClosed = true
+        }
     }
 
     @Test
@@ -102,6 +106,32 @@ class RustPcmDataSourceRoutingTest {
         val result = routing.open(DataSpec(fileUri(FLAC_PATH)))
 
         assertEquals("Should fall back to inner open result", 42L, result)
+        assertTrue("Inner should be opened after Rust failure", inner.wasOpened)
+        assertTrue("Failed Rust source should be closed", failingRust.wasClosed)
+    }
+
+    @Test
+    fun `Rust open failure with non-IOException falls back to inner DataSource`() {
+        val inner = FakeDataSource(openResult = 7L)
+        val failingRust = FakeRustPcmDataSource(
+            null,
+            fileUri(FLAC_PATH),
+            shouldFailOpen = true,
+            openResult = 99L,
+        )
+        // Use a factory that throws a non-IOException (e.g. IllegalArgumentException)
+        // to verify normalization in open().
+        val routing = RustPcmDataSource.RoutingFactory.RoutingDataSource(
+            null,
+            inner,
+            { _, _ ->
+                throw IllegalArgumentException("UniFFI error")
+            },
+        )
+
+        val result = routing.open(DataSpec(fileUri(FLAC_PATH)))
+
+        assertEquals("Should fall back to inner open result", 7L, result)
         assertTrue("Inner should be opened after Rust failure", inner.wasOpened)
     }
 
@@ -158,6 +188,14 @@ class RustPcmDataSourceRoutingTest {
             val chunk = samples.subList(consumed, consumed + frames * 2)
             consumed += frames * 2
             return chunk
+        }
+
+        override fun seekFrame(targetFrame: Long): Long {
+            // Seek to the requested frame; clamp to available sample frames.
+            val maxFrames = (samples.size / 2).coerceAtLeast(0)
+            val landed = targetFrame.coerceAtMost(maxFrames.toLong().coerceAtLeast(0))
+            consumed = (landed * 2).toInt().coerceAtLeast(0)
+            return landed
         }
 
         override fun close() {}

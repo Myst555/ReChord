@@ -303,6 +303,39 @@ impl DecodeSession {
         Ok(self.position_ms())
     }
 
+    /// Seeks directly to `target_frame` using accurate packet seeking and clears
+    /// buffered samples. Returns the actual frame position landed on.
+    pub fn seek_frame(&mut self, target_frame: u64) -> Result<u64, PlayerError> {
+        // Convert frame position to time for Symphonia's time-based seek.
+        let sample_rate = self.format.sample_rate as u128;
+        let total_ms = if sample_rate > 0 {
+            (target_frame as u128 * 1000 / sample_rate) as u64
+        } else {
+            0
+        };
+        let clamped_ms = self
+            .format
+            .duration_ms
+            .map_or(total_ms, |dur| total_ms.min(dur));
+        let seconds = clamped_ms / 1000;
+        let frac = (clamped_ms % 1000) as f64 / 1000.0;
+        let seeked = self
+            .reader
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::new(seconds, frac),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(decode_err)?;
+        self.decoder.reset();
+        self.pending.clear();
+        self.eof = false;
+        self.position_frames = seeked.actual_ts;
+        Ok(self.position_frames)
+    }
+
     fn decode_next_packet(&mut self) -> Result<bool, PlayerError> {
         loop {
             let packet = match self.reader.next_packet() {
