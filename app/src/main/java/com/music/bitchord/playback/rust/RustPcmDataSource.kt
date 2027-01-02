@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import com.music.bitchord.data.NerdStats
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -35,6 +36,7 @@ class RustPcmDataSource(
     private var opened = false
     private var positionBytes = 0L
     private var contentLength = -1L
+    private var remainingBytes = -1L
 
     /** The track's decoded format, available after [open]. */
     val decodedFormat: uniffi.dazzit_core.DecodedTrackFormat
@@ -59,11 +61,22 @@ class RustPcmDataSource(
         }
 
         positionBytes = dataSpec.position.coerceAtLeast(0)
-        // Seek to the requested byte position if non-zero.
+        remainingBytes = when {
+            dataSpec.length != -1L && dataSpec.length >= 0 -> dataSpec.length
+            else -> contentLength
+        }
+
+        // Seek to the requested byte position if non-zero. Seek at frame
+        // granularity to avoid truncating through an intermediate millisecond
+        // conversion. positionBytes is frame-aligned because DataSource callers
+        // request byte ranges aligned to frame boundaries in practice.
         if (positionBytes > 0 && fmt.sampleRate.toLong() > 0 && fmt.channels.toInt() > 0) {
             val bytesPerFrame = fmt.channels.toLong() * 4L
             val targetFrame = positionBytes / bytesPerFrame
-            val targetMs = (targetFrame * 1000L / fmt.sampleRate.toLong()).coerceAtLeast(0)
+            // Convert frame position to milliseconds, rounding to avoid
+            // truncation bias toward earlier positions.
+            val targetMs = ((targetFrame * 1000L + fmt.sampleRate.toLong() / 2) /
+                fmt.sampleRate.toLong()).coerceAtLeast(0)
             decoder!!.seekMs(targetMs)
         }
 
@@ -84,9 +97,28 @@ class RustPcmDataSource(
         // We can only read whole frames (each frame = channels * 4 bytes for f32).
         val bytesPerFrame = channelCount * 4
         val maxFrames = readLength / bytesPerFrame
-        if (maxFrames == 0) return 0
 
-        val floats = dec.readF32(maxFrames)
+        // Enforce the requested length limit from DataSpec.length.
+        val limitBytes = when {
+            remainingBytes != -1L -> readLength.coerceAtMost(remainingBytes.toInt())
+            else -> readLength
+        }
+        val limitedMaxFrames = limitBytes / bytesPerFrame
+        val effectiveMaxFrames = minOf(maxFrames, limitedMaxFrames)
+
+        if (effectiveMaxFrames == 0) {
+            // Not enough room for even one frame.
+            if (limitBytes <= 0) {
+                // Range fully consumed.
+                return -1
+            }
+            // Buffer too small for one frame; return 0 to signal "try again
+            // with a larger buffer" rather than EOF. Callers should use
+            // buffers of at least one frame.
+            return 0
+        }
+
+        val floats = dec.readF32(effectiveMaxFrames)
         val frameCount = floats.size / channelCount
         if (frameCount == 0) {
             // EOF.
@@ -104,6 +136,10 @@ class RustPcmDataSource(
         byteBuffer.get(buffer, offset, bytesToWrite)
 
         positionBytes += bytesToWrite
+        remainingBytes = when {
+            remainingBytes != -1L -> remainingBytes - bytesToWrite
+            else -> -1L
+        }
         bytesTransferred(bytesToWrite)
         return bytesToWrite
     }
@@ -111,6 +147,7 @@ class RustPcmDataSource(
     override fun close() {
         closeDecoder()
         opened = false
+        remainingBytes = -1L
         transferEnded()
     }
 
@@ -121,7 +158,7 @@ class RustPcmDataSource(
         decoder = null
     }
 
-    /** Routes local lossless files (FLAC/WAV/ALAC/DSF/DFF) to [RustPcmDataSource] and everything else to [downstream]. */
+    /** Routes local lossless files (FLAC/WAV/ALAC) to [RustPcmDataSource] and everything else to [downstream]. */
     class RoutingFactory(
         private val context: Context,
         private val downstream: DataSource.Factory,
@@ -144,10 +181,14 @@ class RustPcmDataSource(
                 val uri = dataSpec.uri
                 val path = uri.path ?: return inner.open(dataSpec)
                 val lower = path.lowercase()
-                val isLossless = lower.endsWith(".flac") || lower.endsWith(".wav") ||
-                    lower.endsWith(".alac") || lower.endsWith(".m4a") ||
-                    lower.endsWith(".dsf") || lower.endsWith(".dff")
-                val candidate = if (isLossless && uri.scheme == "file") {
+                // Only route formats the Rust decoder actually supports:
+                // FLAC, WAV, and ALAC. DSF/DFF (DSD) belong to Phase 4 and
+                // stay on the existing Media3 path. M4A can contain AAC as
+                // well as ALAC, so it is not routed here without codec
+                // confirmation.
+                val isRustDecodable = lower.endsWith(".flac") || lower.endsWith(".wav") ||
+                    lower.endsWith(".alac")
+                val candidate = if (isRustDecodable && uri.scheme == "file") {
                     RustPcmDataSource(context, uri).apply {
                         transferListener?.let { addTransferListener(it) }
                     }
