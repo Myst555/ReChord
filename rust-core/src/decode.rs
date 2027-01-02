@@ -730,6 +730,11 @@ mod tests {
         let _ = ref_session.read_f32(1).unwrap(); // discard frame 0
         let ref_frame = ref_session.read_f32(1).unwrap();
 
+        // Reference: read frame 0 from a fresh decoder.
+        let mut ref_start =
+            DecodeSession::from_source(Box::new(Cursor::new(wav.clone())), Some("wav")).unwrap();
+        let expected_frame0 = ref_start.read_f32(1).unwrap();
+
         // Seek directly to frame 1 and compare against the reference.
         let mut seek_session =
             DecodeSession::from_source(Box::new(Cursor::new(wav)), Some("wav")).unwrap();
@@ -744,13 +749,13 @@ mod tests {
             "frame 1 via seek_frame should match sequential read"
         );
 
-        // Seek back to frame 0 and verify exact landing.
+        // Seek back to frame 0 and verify exact landing and samples.
         let landed = seek_session.seek_frame(0).unwrap();
         assert_eq!(landed, 0);
         let frame0 = seek_session.read_f32(1).unwrap();
         assert_eq!(
-            frame0, [ref_frame[0], ref_frame[0]].map(|_| frame0[0]),
-            // frame 0 is the first frame; just verify it's read correctly
+            frame0, expected_frame0,
+            "frame 0 via seek_frame should match sequential read from the start"
         );
     }
 
