@@ -37,6 +37,9 @@ class RustPcmDataSource(
     private var positionBytes = 0L
     private var contentLength = -1L
     private var remainingBytes = -1L
+    /** Pending PCM bytes decoded from Rust but not yet delivered to the caller.
+     *  Handles partial frames and non-frame-aligned ranges. */
+    private var pendingBytes: ByteBuffer = ByteBuffer.allocate(0)
 
     /** The track's decoded format, available after [open]. */
     val decodedFormat: uniffi.dazzit_core.DecodedTrackFormat
@@ -67,9 +70,9 @@ class RustPcmDataSource(
         }
 
         // Seek to the requested byte position if non-zero. Seek at frame
-        // granularity to avoid truncating through an intermediate millisecond
-        // conversion. positionBytes is frame-aligned because DataSource callers
-        // request byte ranges aligned to frame boundaries in practice.
+        // granularity to avoid truncation bias. positionBytes is frame-aligned
+        // because DataSource callers request byte ranges aligned to frame
+        // boundaries in practice.
         if (positionBytes > 0 && fmt.sampleRate.toLong() > 0 && fmt.channels.toInt() > 0) {
             val bytesPerFrame = fmt.channels.toLong() * 4L
             val targetFrame = positionBytes / bytesPerFrame
@@ -94,60 +97,80 @@ class RustPcmDataSource(
         val channelCount = dec.format.channels.toInt()
         if (channelCount <= 0) return -1
 
-        // We can only read whole frames (each frame = channels * 4 bytes for f32).
+        // We can only read whole frames from Rust (each frame = channels * 4 bytes for f32).
         val bytesPerFrame = channelCount * 4
-        val maxFrames = readLength / bytesPerFrame
 
         // Enforce the requested length limit from DataSpec.length.
-        val limitBytes = when {
-            remainingBytes != -1L -> readLength.coerceAtMost(remainingBytes.toInt())
-            else -> readLength
-        }
-        val limitedMaxFrames = limitBytes / bytesPerFrame
-        val effectiveMaxFrames = minOf(maxFrames, limitedMaxFrames)
-
-        if (effectiveMaxFrames == 0) {
-            // Not enough room for even one frame.
-            if (limitBytes <= 0) {
-                // Range fully consumed.
-                return -1
-            }
-            // Buffer too small for one frame; return 0 to signal "try again
-            // with a larger buffer" rather than EOF. Callers should use
-            // buffers of at least one frame.
-            return 0
+        val limitBytes = if (remainingBytes >= 0L) {
+            minOf(readLength.toLong(), remainingBytes).toInt()
+        } else {
+            readLength
         }
 
-        val floats = dec.readF32(effectiveMaxFrames)
-        val frameCount = floats.size / channelCount
-        if (frameCount == 0) {
-            // EOF.
-            return -1
-        }
-
-        val bytesToWrite = frameCount * bytesPerFrame
-        val byteBuffer = ByteBuffer.allocate(bytesToWrite).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until frameCount) {
-            for (c in 0 until channelCount) {
-                byteBuffer.putFloat(floats[i * channelCount + c])
+        // First drain any pending bytes from a previous partial-frame decode.
+        var totalDelivered = 0
+        if (pendingBytes.hasRemaining()) {
+            val toDeliver = minOf(limitBytes, pendingBytes.remaining())
+            pendingBytes.get(buffer, offset, toDeliver)
+            totalDelivered += toDeliver
+            positionBytes += toDeliver
+            remainingBytes = when {
+                remainingBytes >= 0L -> remainingBytes - toDeliver
+                else -> -1L
             }
         }
-        byteBuffer.flip()
-        byteBuffer.get(buffer, offset, bytesToWrite)
 
-        positionBytes += bytesToWrite
-        remainingBytes = when {
-            remainingBytes != -1L -> remainingBytes - bytesToWrite
-            else -> -1L
+        var remainingRequest = limitBytes - totalDelivered
+        if (remainingRequest <= 0) {
+            return totalDelivered
         }
-        bytesTransferred(bytesToWrite)
-        return bytesToWrite
+
+        // Decode whole frames from Rust.
+        val maxFrames = remainingRequest / bytesPerFrame
+        if (maxFrames > 0) {
+            val floats = dec.readF32(maxFrames)
+            val frameCount = floats.size / channelCount
+            if (frameCount == 0) {
+                // EOF from Rust.
+                return if (totalDelivered > 0) totalDelivered else -1
+            }
+
+            val bytesToWrite = frameCount * bytesPerFrame
+            val byteBuffer = ByteBuffer.allocate(bytesToWrite).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frameCount) {
+                for (c in 0 until channelCount) {
+                    byteBuffer.putFloat(floats[i * channelCount + c])
+                }
+            }
+            byteBuffer.flip()
+
+            val toCopy = minOf(bytesToWrite, remainingRequest)
+            byteBuffer.get(buffer, offset + totalDelivered, toCopy)
+
+            // Stash any unconsumed bytes (partial frame at range end) for next read.
+            val unconsumed = bytesToWrite - toCopy
+            if (unconsumed > 0) {
+                val leftover = ByteArray(unconsumed)
+                byteBuffer.get(leftover)
+                pendingBytes = ByteBuffer.wrap(leftover)
+            }
+
+            totalDelivered += toCopy
+            positionBytes += toCopy
+            remainingBytes = when {
+                remainingBytes >= 0L -> remainingBytes - toCopy
+                else -> -1L
+            }
+        }
+
+        return if (totalDelivered > 0) totalDelivered else -1
     }
 
     override fun close() {
         closeDecoder()
         opened = false
         remainingBytes = -1L
+        pendingBytes = ByteBuffer.allocate(0)
         transferEnded()
     }
 
