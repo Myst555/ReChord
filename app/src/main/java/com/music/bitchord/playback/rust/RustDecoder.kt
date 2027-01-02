@@ -21,16 +21,16 @@ import uniffi.dazzit_core.RustDecoder as UniffiRustDecoder
  * Construct per track; call [close] when done to release the Rust-side
  * [crate::decode::DecodeSession].
  */
-class RustDecoder private constructor(
-    private val decoder: UniffiRustDecoder,
+open class RustDecoder internal constructor(
+    internal val decoder: UniffiRustDecoder?,
 ) : AutoCloseable {
 
     /** The track's decoded format (sample rate, channels, bit depth, total frames, duration). */
-    val format: DecodedTrackFormat
-        get() = decoder.format()
+    open val format: DecodedTrackFormat
+        get() = decoder!!.format()
 
     /** Total decoded frames, if known. Null for streams without a fixed length. */
-    val totalFrames: Long?
+    open val totalFrames: Long?
         get() = format.totalFrames?.toLong()
 
     /**
@@ -39,28 +39,28 @@ class RustDecoder private constructor(
      *
      * Throws [IllegalArgumentException] if [maxFrames] is negative.
      */
-    fun readF32(maxFrames: Int): List<Float> {
+    open fun readF32(maxFrames: Int): List<Float> {
         require(maxFrames >= 0) { "maxFrames must be non-negative, got $maxFrames" }
         if (maxFrames == 0) return emptyList()
-        return decoder.readF32(maxFrames.toUInt())
+        return decoder!!.readF32(maxFrames.toUInt())
     }
 
     /** Seek to [positionMs]; returns the actual position landed on (ms). */
-    fun seekMs(positionMs: Long): Long {
+    open fun seekMs(positionMs: Long): Long {
         require(positionMs >= 0) { "positionMs must be non-negative, got $positionMs" }
-        return decoder.seekMs(positionMs.toULong()).toLong()
+        return decoder!!.seekMs(positionMs.toULong()).toLong()
     }
 
     /** Current decode position (ms). */
-    val positionMs: Long
-        get() = decoder.positionMs().toLong()
+    open val positionMs: Long
+        get() = decoder!!.positionMs().toLong()
 
     /** True when the decoder has consumed the entire stream. */
-    val isEof: Boolean
-        get() = decoder.isEof()
+    open val isEof: Boolean
+        get() = decoder!!.isEof()
 
     override fun close() {
-        decoder.close()
+        decoder?.close()
     }
 
     companion object {

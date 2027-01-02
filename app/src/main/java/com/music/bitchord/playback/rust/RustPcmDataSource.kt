@@ -30,6 +30,7 @@ import java.nio.ByteOrder
 open class RustPcmDataSource(
     private val context: Context?,
     private val uri: Uri,
+    private val rustDecoderFactory: (Context?, Uri) -> RustDecoder? = { c, u -> RustDecoder.openUri(c!!, u) },
 ) : BaseDataSource(/* isNetwork = */ false) {
 
     private var decoder: RustDecoder? = null
@@ -40,6 +41,8 @@ open class RustPcmDataSource(
     /** Pending PCM bytes decoded from Rust but not yet delivered to the caller.
      *  Handles partial frames and non-frame-aligned ranges. */
     private var pendingBytes: ByteBuffer = ByteBuffer.allocate(0)
+    /** Bytes to skip from the first decoded frame after a non-frame-aligned seek. */
+    private var intraFrameOffset: Int? = null
 
     /** The track's decoded format, available after [open]. */
     val decodedFormat: uniffi.dazzit_core.DecodedTrackFormat
@@ -52,7 +55,7 @@ open class RustPcmDataSource(
         closeDecoder()
 
         // Resolve content:// URIs and open via Rust.
-        decoder = RustDecoder.openUri(context!!, dataSpec.uri)
+        decoder = rustDecoderFactory(context, dataSpec.uri)
             ?: throw java.io.IOException("Rust decoder cannot open ${dataSpec.uri}")
 
         val fmt = decoder!!.format
@@ -69,10 +72,12 @@ open class RustPcmDataSource(
             else -> contentLength
         }
 
-        // Seek to the requested byte position if non-zero. Seek at frame
-        // granularity to avoid truncation bias. positionBytes is frame-aligned
-        // because DataSource callers request byte ranges aligned to frame
-        // boundaries in practice.
+        // Seek to the requested byte position if non-zero. Media3 callers may
+        // request non-frame-aligned byte positions; we seek to the preceding
+        // frame and record an intra-frame offset so the leading bytes are
+        // discarded on the first read.
+        intraFrameOffset = null
+        pendingBytes = ByteBuffer.allocate(0)
         if (positionBytes > 0 && fmt.sampleRate.toLong() > 0 && fmt.channels.toInt() > 0) {
             val bytesPerFrame = fmt.channels.toLong() * 4L
             val targetFrame = positionBytes / bytesPerFrame
@@ -81,6 +86,8 @@ open class RustPcmDataSource(
             val targetMs = ((targetFrame * 1000L + fmt.sampleRate.toLong() / 2) /
                 fmt.sampleRate.toLong()).coerceAtLeast(0)
             decoder!!.seekMs(targetMs)
+            val offsetInFrame = (positionBytes % bytesPerFrame).toInt()
+            if (offsetInFrame > 0) intraFrameOffset = offsetInFrame
         }
 
         opened = true
@@ -150,12 +157,24 @@ open class RustPcmDataSource(
             }
             byteBuffer.flip()
 
+            // Discard intra-frame offset bytes if this is the first read after
+            // a non-frame-aligned seek.
+            var sourceOffset = 0
+            val skipOffset = intraFrameOffset
+            if (skipOffset != null && skipOffset > 0 && totalDelivered == 0) {
+                val skip = minOf(skipOffset, bytesToWrite)
+                sourceOffset += skip
+                intraFrameOffset = null
+            }
+
             // Copy as many bytes as the caller requested.
-            val toCopy = minOf(bytesToWrite, remainingRequest)
+            val toCopy = minOf(bytesToWrite - sourceOffset, remainingRequest)
+            byteBuffer.position(sourceOffset)
             byteBuffer.get(buffer, offset + totalDelivered, toCopy)
 
-            // Preserve any remaining decoded bytes for subsequent reads.
-            val unconsumed = bytesToWrite - toCopy
+            // Preserve any remaining decoded bytes for subsequent reads. Account
+            // for sourceOffset bytes that were skipped (intra-frame offset).
+            val unconsumed = bytesToWrite - sourceOffset - toCopy
             if (unconsumed > 0) {
                 val leftover = ByteArray(unconsumed)
                 byteBuffer.get(leftover)
@@ -182,6 +201,7 @@ open class RustPcmDataSource(
         opened = false
         remainingBytes = -1L
         pendingBytes = ByteBuffer.allocate(0)
+        intraFrameOffset = null
         transferEnded()
     }
 
@@ -225,23 +245,25 @@ open class RustPcmDataSource(
                     lower.endsWith(".alac")
 
                 if (isRustDecodable && uri.scheme == "file") {
+                    val rustSource = rustSourceFactory(context, uri)
+                    transferListener?.let { rustSource.addTransferListener(it) }
                     return try {
-                        val rustSource = rustSourceFactory(context, uri)
-                        transferListener?.let { rustSource.addTransferListener(it) }
                         active = rustSource
                         rustSource.open(dataSpec)
                     } catch (e: IOException) {
                         // Rust cannot decode this file (e.g. unsupported codec
-                        // despite matching extension). Fall back to the
-                        // downstream DataSource instead of failing playback.
+                        // despite matching extension). Close the partially
+                        // initialized source and fall back to the downstream
+                        // DataSource instead of failing playback. The transfer
+                        // listener is already registered with `inner` via
+                        // addTransferListener(), so avoid re-registering it.
+                        rustSource.close()
                         active = inner
-                        transferListener?.let { inner.addTransferListener(it) }
                         inner.open(dataSpec)
                     }
                 }
 
                 active = inner
-                transferListener?.let { inner.addTransferListener(it) }
                 return inner.open(dataSpec)
             }
 

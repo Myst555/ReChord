@@ -1,30 +1,31 @@
 package com.music.bitchord.playback.rust
 
+import android.content.Context
 import android.net.StubUri
 import android.net.Uri
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import uniffi.dazzit_core.DecodedTrackFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
-/**
- * Tests for [RustPcmDataSource.RoutingDataSource] fallback behavior.
- *
- * Verifies that when the Rust decoder fails to open a file (e.g. unsupported
- * codec despite matching extension), the routing source falls back to the
- * downstream DataSource instead of propagating the failure.
- */
 private const val FLAC_PATH = "/music/track.flac"
 private const val MP3_PATH = "/music/track.mp3"
 private const val M4A_PATH = "/music/track.m4a"
 
+/**
+ * Tests for [RustPcmDataSource.RoutingDataSource] fallback behavior and
+ * pending-byte read behavior.
+ */
 class RustPcmDataSourceRoutingTest {
 
     private fun fileUri(path: String): StubUri = StubUri(lastSegment = path, scheme = "file", path = path)
+
+    /* ==================== Fallback tests ==================== */
 
     /** A fake [DataSource] whose open/read results are controlled by the test. */
     private class FakeDataSource(
@@ -53,7 +54,7 @@ class RustPcmDataSourceRoutingTest {
 
     /** A fake [RustPcmDataSource] that can be made to fail on open. */
     private class FakeRustPcmDataSource(
-        context: android.content.Context?,
+        context: Context?,
         uri: Uri?,
         private val shouldFailOpen: Boolean = false,
         private val openResult: Long = 1024L,
@@ -132,5 +133,142 @@ class RustPcmDataSourceRoutingTest {
 
         assertEquals(7L, result)
         assertTrue("Inner should be opened", inner.wasOpened)
+    }
+
+    /* ==================== Pending-byte read tests ==================== */
+
+    /** A fake [RustDecoder] that yields a fixed set of float samples, then EOF. */
+    private class FakeRustDecoder(
+        private val samples: List<Float>,
+    ) : RustDecoder(null) {
+        private var consumed = 0
+
+        override val format: DecodedTrackFormat
+            get() = DecodedTrackFormat(
+                sampleRate = 44100u,
+                channels = 2u,
+                bitDepth = 16u,
+                totalFrames = 10uL,
+                durationMs = 0uL,
+            )
+
+        override fun readF32(maxFrames: Int): List<Float> {
+            val remaining = samples.size - consumed
+            val frames = maxFrames.coerceAtMost(remaining / 2)
+            val chunk = samples.subList(consumed, consumed + frames * 2)
+            consumed += frames * 2
+            return chunk
+        }
+
+        override fun close() {}
+    }
+
+    /** A real [RustPcmDataSource] backed by a fake [RustDecoder]. */
+    private class TestRustPcmDataSource(
+        context: Context?,
+        uri: Uri,
+        decoder: FakeRustDecoder,
+    ) : RustPcmDataSource(context, uri, { _, _ -> decoder }) {
+    }
+
+    /** Captures bytesTransferred calls. */
+    private class CapturingTransferListener : TransferListener {
+        var totalBytesTransferred = 0L
+        override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+            totalBytesTransferred += bytesTransferred
+        }
+        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+    }
+
+    @Test
+    fun `pending bytes small buffer delivers partial frame across reads`() {
+        // Stereo f32: one frame = 8 bytes. Buffer holds 4 bytes (half a frame).
+        val decoder = FakeRustDecoder(listOf(0.1f, 0.2f))
+        val source = TestRustPcmDataSource(null, fileUri(FLAC_PATH), decoder)
+        source.open(DataSpec(fileUri(FLAC_PATH)))
+
+        val buf = ByteArray(4)
+        val first = source.read(buf, 0, 4)
+        assertEquals("First read delivers 4 bytes", 4, first)
+        val second = source.read(buf, 0, 4)
+        assertEquals("Second read delivers remaining 4 bytes", 4, second)
+        val third = source.read(buf, 0, 4)
+        assertEquals("Subsequent read returns EOF", -1, third)
+        source.close()
+    }
+
+    @Test
+    fun `pending bytes 1-byte buffer delivers entire frame across reads`() {
+        // Stereo f32: one frame = 8 bytes. Buffer holds 1 byte.
+        val decoder = FakeRustDecoder(listOf(0.1f, 0.2f))
+        val source = TestRustPcmDataSource(null, fileUri(FLAC_PATH), decoder)
+        source.open(DataSpec(fileUri(FLAC_PATH)))
+
+        val buf = ByteArray(1)
+        val reads = mutableListOf<Int>()
+        var read = source.read(buf, 0, 1)
+        while (read > 0) {
+            reads.add(read)
+            read = source.read(buf, 0, 1)
+        }
+        reads.add(read)
+
+        assertEquals(
+            "Should deliver 8 bytes then EOF",
+            listOf(1, 1, 1, 1, 1, 1, 1, 1, -1),
+            reads,
+        )
+        source.close()
+    }
+
+    @Test
+    fun `pending bytes DataSpec length of 17 bytes delivers exactly 17 then EOF`() {
+        // 3 frames = 24 bytes of sample data, enough to fill a 17-byte range.
+        val decoder = FakeRustDecoder(listOf(0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f))
+        val source = TestRustPcmDataSource(null, fileUri(FLAC_PATH), decoder)
+        source.open(DataSpec(fileUri(FLAC_PATH), 0, 17))
+
+        val buf = ByteArray(16)
+        val first = source.read(buf, 0, 16)
+        assertEquals("First read delivers 16 bytes", 16, first)
+        val second = source.read(buf, 0, 16)
+        assertEquals("Second read delivers 1 byte", 1, second)
+        val third = source.read(buf, 0, 16)
+        assertEquals("Third read returns EOF", -1, third)
+        source.close()
+    }
+
+    @Test
+    fun `pending bytes exhausted range returns -1 even with no pending bytes`() {
+        val decoder = FakeRustDecoder(emptyList())
+        val source = TestRustPcmDataSource(null, fileUri(FLAC_PATH), decoder)
+        source.open(DataSpec(fileUri(FLAC_PATH)))
+
+        val buf = ByteArray(16)
+        assertEquals("Exhausted range returns EOF", -1, source.read(buf, 0, 16))
+        source.close()
+    }
+
+    @Test
+    fun `transfer listener reports bytes delivered including pending drains`() {
+        val listener = CapturingTransferListener()
+        val decoder = FakeRustDecoder(listOf(0.1f, 0.2f)) // 8 bytes
+        val source = TestRustPcmDataSource(null, fileUri(FLAC_PATH), decoder)
+        source.addTransferListener(listener)
+        source.open(DataSpec(fileUri(FLAC_PATH)))
+
+        val buf = ByteArray(8)
+        var totalRead = 0
+        var read = source.read(buf, 0, 8)
+        while (read > 0) {
+            totalRead += read
+            read = source.read(buf, 0, 8)
+        }
+
+        assertEquals("Read 8 bytes total", 8, totalRead)
+        assertEquals("Transfer listener should report 8 bytes", 8L, listener.totalBytesTransferred)
+        source.close()
     }
 }
