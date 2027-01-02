@@ -305,20 +305,34 @@ impl DecodeSession {
 
     /// Seeks directly to `target_frame` using accurate packet seeking and clears
     /// buffered samples. Returns the actual frame position landed on.
+    ///
+    /// Because Symphonia's seek API is time-based, the requested frame is first
+    /// converted to seconds (including fractional seconds) without truncating
+    /// to integer milliseconds, preserving sub-millisecond precision. If the
+    /// seek lands before `target_frame`, intervening frames are decoded and
+    /// discarded until the cursor reaches or passes the target.
     pub fn seek_frame(&mut self, target_frame: u64) -> Result<u64, PlayerError> {
-        // Convert frame position to time for Symphonia's time-based seek.
-        let sample_rate = self.format.sample_rate as u128;
-        let total_ms = if sample_rate > 0 {
-            (target_frame as u128 * 1000 / sample_rate) as u64
+        let sample_rate = self.format.sample_rate as f64;
+        let duration_frames = self.format.total_frames.unwrap_or(u64::MAX);
+
+        // Clamp target to the stream's duration if known.
+        let target = target_frame.min(duration_frames);
+
+        // Convert frame position to seconds with fractional precision, avoiding
+        // integer-millisecond truncation that would collapse distinct frame
+        // positions at higher sample rates (e.g. 44.1 kHz).
+        let total_seconds = if sample_rate > 0.0 {
+            target as f64 / sample_rate
         } else {
-            0
+            0.0
         };
-        let clamped_ms = self
-            .format
-            .duration_ms
-            .map_or(total_ms, |dur| total_ms.min(dur));
-        let seconds = clamped_ms / 1000;
-        let frac = (clamped_ms % 1000) as f64 / 1000.0;
+        let seconds = total_seconds as u64;
+        let frac = total_seconds - seconds as f64;
+
+        self.decoder.reset();
+        self.pending.clear();
+        self.eof = false;
+
         let seeked = self
             .reader
             .seek(
@@ -329,10 +343,18 @@ impl DecodeSession {
                 },
             )
             .map_err(decode_err)?;
-        self.decoder.reset();
-        self.pending.clear();
-        self.eof = false;
         self.position_frames = seeked.actual_ts;
+
+        // If Symphonia landed before the requested frame, decode and discard
+        // frames until we reach or pass the target.
+        while self.position_frames < target && !self.is_eof() {
+            let chunk = self.read_f32(1024)?;
+            if chunk.is_empty() {
+                break;
+            }
+            self.position_frames += (chunk.len() / usize::from(self.format.channels)) as u64;
+        }
+
         Ok(self.position_frames)
     }
 
