@@ -27,8 +27,8 @@ import java.nio.ByteOrder
  * is Mutex-guarded internally, but all RustDecoder calls should happen from a
  * single logical sequence to avoid lock contention.
  */
-class RustPcmDataSource(
-    private val context: Context,
+open class RustPcmDataSource(
+    private val context: Context?,
     private val uri: Uri,
 ) : BaseDataSource(/* isNetwork = */ false) {
 
@@ -48,11 +48,11 @@ class RustPcmDataSource(
             return decoder!!.format
         }
 
-    override fun open(dataSpec: DataSpec): Long {
+    open override fun open(dataSpec: DataSpec): Long {
         closeDecoder()
 
         // Resolve content:// URIs and open via Rust.
-        decoder = RustDecoder.openUri(context, dataSpec.uri)
+        decoder = RustDecoder.openUri(context!!, dataSpec.uri)
             ?: throw java.io.IOException("Rust decoder cannot open ${dataSpec.uri}")
 
         val fmt = decoder!!.format
@@ -107,8 +107,14 @@ class RustPcmDataSource(
             readLength
         }
 
-        // First drain any pending bytes from a previous partial-frame decode.
+        // If the range is exhausted, signal EOF.
+        if (limitBytes <= 0) {
+            return -1
+        }
+
         var totalDelivered = 0
+
+        // 1. Drain any pending bytes from a previous partial-frame decode.
         if (pendingBytes.hasRemaining()) {
             val toDeliver = minOf(limitBytes, pendingBytes.remaining())
             pendingBytes.get(buffer, offset, toDeliver)
@@ -121,13 +127,13 @@ class RustPcmDataSource(
         }
 
         var remainingRequest = limitBytes - totalDelivered
-        if (remainingRequest <= 0) {
-            return totalDelivered
-        }
 
-        // Decode whole frames from Rust.
-        val maxFrames = remainingRequest / bytesPerFrame
-        if (maxFrames > 0) {
+        // 2. If more bytes are needed, decode complete frames from Rust.
+        if (remainingRequest > 0) {
+            // Decode at least one frame even when the caller's buffer cannot
+            // hold a full frame; excess bytes are preserved in pendingBytes
+            // for subsequent reads.
+            val maxFrames = maxOf(1, remainingRequest / bytesPerFrame)
             val floats = dec.readF32(maxFrames)
             val frameCount = floats.size / channelCount
             if (frameCount == 0) {
@@ -144,15 +150,18 @@ class RustPcmDataSource(
             }
             byteBuffer.flip()
 
+            // Copy as many bytes as the caller requested.
             val toCopy = minOf(bytesToWrite, remainingRequest)
             byteBuffer.get(buffer, offset + totalDelivered, toCopy)
 
-            // Stash any unconsumed bytes (partial frame at range end) for next read.
+            // Preserve any remaining decoded bytes for subsequent reads.
             val unconsumed = bytesToWrite - toCopy
             if (unconsumed > 0) {
                 val leftover = ByteArray(unconsumed)
                 byteBuffer.get(leftover)
                 pendingBytes = ByteBuffer.wrap(leftover)
+            } else {
+                pendingBytes = ByteBuffer.allocate(0)
             }
 
             totalDelivered += toCopy
@@ -163,6 +172,8 @@ class RustPcmDataSource(
             }
         }
 
+        // 3. Report total bytes delivered, including pending-byte drains.
+        bytesTransferred(totalDelivered)
         return if (totalDelivered > 0) totalDelivered else -1
     }
 
@@ -188,9 +199,10 @@ class RustPcmDataSource(
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource = RoutingDataSource(context, downstream.createDataSource())
 
-        private class RoutingDataSource(
-            private val context: Context,
+        internal class RoutingDataSource(
+            private val context: Context?,
             private val inner: DataSource,
+            private val rustSourceFactory: (Context?, Uri) -> RustPcmDataSource = { context, uri -> RustPcmDataSource(context!!, uri) },
         ) : DataSource {
             private var active: DataSource = inner
             private var transferListener: TransferListener? = null
@@ -202,8 +214,8 @@ class RustPcmDataSource(
 
             override fun open(dataSpec: DataSpec): Long {
                 val uri = dataSpec.uri
-                val path = uri.path ?: return inner.open(dataSpec)
-                val lower = path.lowercase()
+                val path = uri.path
+                val lower = path?.lowercase() ?: ""
                 // Only route formats the Rust decoder actually supports:
                 // FLAC, WAV, and ALAC. DSF/DFF (DSD) belong to Phase 4 and
                 // stay on the existing Media3 path. M4A can contain AAC as
@@ -211,15 +223,26 @@ class RustPcmDataSource(
                 // confirmation.
                 val isRustDecodable = lower.endsWith(".flac") || lower.endsWith(".wav") ||
                     lower.endsWith(".alac")
-                val candidate = if (isRustDecodable && uri.scheme == "file") {
-                    RustPcmDataSource(context, uri).apply {
-                        transferListener?.let { addTransferListener(it) }
+
+                if (isRustDecodable && uri.scheme == "file") {
+                    return try {
+                        val rustSource = rustSourceFactory(context, uri)
+                        transferListener?.let { rustSource.addTransferListener(it) }
+                        active = rustSource
+                        rustSource.open(dataSpec)
+                    } catch (e: IOException) {
+                        // Rust cannot decode this file (e.g. unsupported codec
+                        // despite matching extension). Fall back to the
+                        // downstream DataSource instead of failing playback.
+                        active = inner
+                        transferListener?.let { inner.addTransferListener(it) }
+                        inner.open(dataSpec)
                     }
-                } else {
-                    inner
                 }
-                active = candidate
-                return active.open(dataSpec)
+
+                active = inner
+                transferListener?.let { inner.addTransferListener(it) }
+                return inner.open(dataSpec)
             }
 
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int =

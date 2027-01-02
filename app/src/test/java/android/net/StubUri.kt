@@ -7,6 +7,8 @@ import android.os.Parcel
  */
 internal class StubUri(
     private val lastSegment: String? = null,
+    private val scheme: String? = null,
+    private val path: String? = null,
 ) : Uri() {
     override fun buildUpon(): Builder = throw UnsupportedOperationException()
     override fun getAuthority(): String? = null
@@ -19,17 +21,18 @@ internal class StubUri(
     override fun getFragment(): String? = null
     override fun getHost(): String? = null
     override fun getLastPathSegment(): String? = lastSegment
-    override fun getPath(): String? = lastSegment?.let { "/$it" }
+    override fun getPath(): String? = path ?: lastSegment?.let { "/$it" }
     override fun getPathSegments(): MutableList<String> =
         lastSegment?.let { mutableListOf(it) } ?: mutableListOf()
     override fun getPort(): Int = -1
     override fun getQuery(): String? = null
-    override fun getScheme(): String? = null
+    override fun getScheme(): String? = scheme
     override fun getSchemeSpecificPart(): String? = null
     override fun getUserInfo(): String? = null
     override fun isHierarchical(): Boolean = true
     override fun isRelative(): Boolean = false
-    override fun toString(): String = lastSegment ?: ""
+    override fun toString(): String =
+        if (scheme != null) "$scheme:$path" else lastSegment ?: ""
     override fun describeContents(): Int = 0
     override fun writeToParcel(dest: Parcel, flags: Int) = Unit
 }
