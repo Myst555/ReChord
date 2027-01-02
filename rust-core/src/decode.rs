@@ -349,10 +349,12 @@ impl DecodeSession {
         // If Symphonia landed before the requested frame, decode and discard
         // frames until we reach or pass the target. read_f32() already advances
         // position_frames, so do not increment it again here. Limit each read
-        // to the remaining frames to avoid overshooting the target.
+        // to the remaining frame count (and a 1024-frame cap to stay within
+        // usize on 32-bit targets) so the decoder never overshoots.
         while self.position_frames < target && !self.is_eof() {
             let remaining = target.saturating_sub(self.position_frames);
-            let chunk = self.read_f32(remaining as usize)?;
+            let frames_to_discard = remaining.min(1024) as usize;
+            let chunk = self.read_f32(frames_to_discard)?;
             if chunk.is_empty() {
                 break;
             }
