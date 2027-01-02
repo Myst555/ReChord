@@ -310,7 +310,8 @@ impl DecodeSession {
     /// converted to seconds (including fractional seconds) without truncating
     /// to integer milliseconds, preserving sub-millisecond precision. If the
     /// seek lands before `target_frame`, intervening frames are decoded and
-    /// discarded until the cursor reaches or passes the target.
+    /// discarded until the cursor reaches or passes the target. Each read is
+    /// limited to the remaining frame count so the decoder never overshoots.
     pub fn seek_frame(&mut self, target_frame: u64) -> Result<u64, PlayerError> {
         let sample_rate = self.format.sample_rate as f64;
         let duration_frames = self.format.total_frames.unwrap_or(u64::MAX);
@@ -346,13 +347,15 @@ impl DecodeSession {
         self.position_frames = seeked.actual_ts;
 
         // If Symphonia landed before the requested frame, decode and discard
-        // frames until we reach or pass the target.
+        // frames until we reach or pass the target. read_f32() already advances
+        // position_frames, so do not increment it again here. Limit each read
+        // to the remaining frames to avoid overshooting the target.
         while self.position_frames < target && !self.is_eof() {
-            let chunk = self.read_f32(1024)?;
+            let remaining = target.saturating_sub(self.position_frames);
+            let chunk = self.read_f32(remaining as usize)?;
             if chunk.is_empty() {
                 break;
             }
-            self.position_frames += (chunk.len() / usize::from(self.format.channels)) as u64;
         }
 
         Ok(self.position_frames)
