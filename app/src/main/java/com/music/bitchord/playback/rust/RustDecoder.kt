@@ -1,9 +1,9 @@
 package com.music.bitchord.playback.rust
 
-import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import uniffi.dazzit_core.DecodedTrackFormat
 import uniffi.dazzit_core.PlayerException
 import uniffi.dazzit_core.RustDecoder as UniffiRustDecoder
@@ -36,13 +36,18 @@ class RustDecoder private constructor(
     /**
      * Read up to [maxFrames] frames of interleaved f32 PCM.
      * Returns the float list; empty when at EOF.
+     *
+     * Throws [IllegalArgumentException] if [maxFrames] is negative.
      */
     fun readF32(maxFrames: Int): List<Float> {
+        require(maxFrames >= 0) { "maxFrames must be non-negative, got $maxFrames" }
+        if (maxFrames == 0) return emptyList()
         return decoder.readF32(maxFrames.toUInt())
     }
 
     /** Seek to [positionMs]; returns the actual position landed on (ms). */
     fun seekMs(positionMs: Long): Long {
+        require(positionMs >= 0) { "positionMs must be non-negative, got $positionMs" }
         return decoder.seekMs(positionMs.toULong()).toLong()
     }
 
@@ -64,7 +69,14 @@ class RustDecoder private constructor(
          * cannot be opened (e.g. unsupported format or bad fd).
          *
          * Ownership of the fd transfers to Rust via [ParcelFileDescriptor.detachFd()].
-         * On failure the fd is not transferred and Kotlin retains ownership.
+         *
+         * Ownership transfer model:
+         * - If `detachFd()` succeeds but `openFd()` subsequently fails (e.g.
+         *   unsupported codec), Rust has already assumed ownership of the fd
+         *   via `File::from_raw_fd()`. The Rust-side `File` is dropped when
+         *   the `DecodeSession` fails to construct, closing the descriptor.
+         *   Kotlin must not close the fd after calling this method.
+         * - If `detachFd()` itself throws, Kotlin retains ownership.
          */
         fun open(parcelFd: ParcelFileDescriptor, hintExt: String): RustDecoder? {
             return try {
@@ -94,26 +106,49 @@ class RustDecoder private constructor(
          * and open it for decoding. Returns null if the URI cannot be resolved
          * or the file cannot be opened.
          *
-         * Preference order:
-         * 1. Direct file path (from `uri.path`) — Rust opens it directly.
-         * 2. File descriptor via `ContentResolver.openFileDescriptor` — fd
-         *    transfers to Rust via `detachFd()`.
+         * Resolution order:
+         * 1. `file://` URIs — Rust opens the path directly via `openPath()`.
+         * 2. `content://` URIs — resolved via `ContentResolver.openFileDescriptor()`;
+         *    the resulting fd transfers to Rust via `detachFd()`.
+         * 3. All other schemes — rejected with null.
+         *
+         * A `content://` URI may expose a non-null path (e.g. `/document/...`)
+         * that is not a filesystem path Rust can open, so the path shortcut is
+         * only used for `file://` schemes.
          */
         fun openUri(context: Context, uri: Uri): RustDecoder? {
-            // Try direct path first (e.g. file:// URIs or legacy file paths).
-            uri.path?.let { path ->
-                return openPath(path)
-            }
-
-            // Fall back to ContentResolver for content:// URIs.
-            return try {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                    val hintExt = uri.lastPathSegment?.takeIf { it.isNotEmpty() } ?: "bin"
-                    open(pfd, hintExt)
+            return when (uri.scheme) {
+                "file" -> uri.path?.let { path -> openPath(path) }
+                "content" -> try {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        val hintExt = resolveExtension(context, uri)
+                        open(pfd, hintExt)
+                    }
+                } catch (e: Exception) {
+                    null
                 }
-            } catch (e: Exception) {
-                null
+                else -> null
             }
+        }
+
+        /**
+         * Resolves a file extension hint for a `content://` URI using the
+         * document's display name or MIME type, falling back to "bin".
+         */
+        private fun resolveExtension(context: Context, uri: Uri): String {
+            return uri.lastPathSegment
+                ?.takeIf { it.isNotEmpty() && it.contains('.') }
+                ?.substringAfterLast('.')
+                ?: try {
+                    context.contentResolver.getType(uri)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.split('/')
+                        ?.lastOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: "bin"
+                } catch (e: Exception) {
+                    "bin"
+                }
         }
     }
 }

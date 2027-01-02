@@ -20,7 +20,7 @@ read-only PCM producer.
 |----------|-------|
 | Representation | Interleaved IEEE-754 32-bit float (`f32`) |
 | Range | Normalized `[-1.0, 1.0]` |
-| Bit depth (decoded) | Reported via `DecodedTrackFormat.bitDepth` (16/24/32 integer PCM or float) |
+| Bit depth (decoded) | Reported via `DecodedTrackFormat.bitDepth` (16/24/32-bit integer PCM) |
 | Layout | Interleaved per channel: L0, R0, L1, R1, ... |
 
 The decoder always emits `f32` regardless of the source encoding. Kotlin is
@@ -41,7 +41,7 @@ responsible for converting to the output pipeline's expected format (see
 |----------|-------|
 | Source | Actual channel count from the file metadata |
 | Field | `DecodedTrackFormat.channels` (`UByte`) |
-| Layout | Interleaved; no channel layout metadata is exposed (assumed standard ordering) |
+| Layout | Interleaved per channel in file order (L0, R0, L1, R1, ... for stereo).<br>Channel count and interleaving are exposed, but no speaker-mapping metadata is provided. Kotlin must not assume a specific multichannel speaker assignment (front-left, center, LFE, surround, etc.) based solely on channel count. |
 
 ### Buffer
 
@@ -58,8 +58,8 @@ responsible for converting to the output pipeline's expected format (see
 | Property | Value |
 |----------|-------|
 | Position | `positionMs()` — current decode cursor in milliseconds, derived from `position_frames / sample_rate × 1000` |
-| Duration | `DecodedTrackFormat.durationMs` (ms, `ULong`; 0 when unknown) |
-| Total frames | `DecodedFormat.total_frames` (Rust side only; exposed via `totalFrames` on `DecodedTrackFormat`) |
+| Duration | `DecodedTrackFormat.durationMs` (ms, `ULong`; 0 when unknown or unavailable) |
+| Total frames | `DecodedFormat.total_frames` (Rust side only; exposed via `totalFrames` on `DecodedTrackFormat`, `null` when unknown) |
 
 ### Seeking
 
@@ -124,7 +124,9 @@ impl RustDecoder {
 
 - `open_fd(input_fd, hint_ext)` takes **ownership** of the file descriptor on Unix/Android via `std::os::unix::io::FromRawFd`.
 - Kotlin must call `parcelFd.detachFd()` to transfer ownership to Rust.
-- On failure (invalid fd, unsupported codec, etc.), the fd is **not** transferred — Kotlin retains ownership and must close it.
+- Ownership transfer model:
+  - **Before detachment**: If `detachFd()` itself throws, Kotlin retains ownership of the fd.
+  - **After detachment**: If `openFd()` subsequently fails (e.g. unsupported codec, invalid format), Rust has already assumed ownership via `File::from_raw_fd()`. The Rust-side `File` is dropped when the `DecodeSession` fails to construct, closing the descriptor. Kotlin must not close the fd after calling `open()`.
 - `RustDecoder.close()` / `destroy()` releases the fd and the `DecodeSession`.
 
 ### Kotlin (`RustDecoder.kt`)
