@@ -51,8 +51,7 @@ fn decode_err(err: impl std::fmt::Display) -> PlayerError {
 /// Validates that bit depth and channel count fall within sane bounds before
 /// narrowing casts. Returns an error if either value is implausible.
 fn validate_pcm_metadata(bit_depth: u16, channels: u8) -> Result<(), PlayerError> {
-    const SUPPORTED_BITS: [u16; 3] = [16, 24, 32];
-    if bit_depth == 0 || bit_depth > 64 || !SUPPORTED_BITS.contains(&bit_depth) {
+    if bit_depth == 0 || bit_depth > 64 {
         return Err(decode_err(format!("Unsupported bit depth: {bit_depth}")));
     }
     if channels == 0 || channels > 32 {
@@ -185,8 +184,10 @@ impl DecodeSession {
                 let ch = dparams.channels.map(|c| c.count());
                 match (bits, ch) {
                     (Some(bits), Some(ch)) => {
-                        let bd = bits as u16;
-                        let ch = ch as u8;
+                        let bd = u16::try_from(bits)
+                            .map_err(|_| decode_err("Invalid ALAC bit depth"))?;
+                        let ch = u8::try_from(ch)
+                            .map_err(|_| decode_err("Invalid ALAC channel count"))?;
                         validate_pcm_metadata(bd, ch)?;
                         (bd, ch)
                     }
@@ -198,8 +199,8 @@ impl DecodeSession {
             let ch = dparams.channels.map(|c| c.count());
             match (bits, ch) {
                 (Some(bits), Some(ch)) => {
-                    let bd = bits as u16;
-                    let ch = ch as u8;
+                    let bd = u16::try_from(bits).map_err(|_| decode_err("Invalid bit depth"))?;
+                    let ch = u8::try_from(ch).map_err(|_| decode_err("Invalid channel count"))?;
                     validate_pcm_metadata(bd, ch)?;
                     (bd, ch)
                 }
@@ -509,12 +510,87 @@ mod tests {
         assert_eq!(after.len(), 512 * 2);
     }
 
+    fn flac_path() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("audio")
+            .join("tiny.flac")
+    }
+
+    fn alac_path() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("audio")
+            .join("tiny.m4a")
+    }
+
+    #[test]
+    fn flac_seek_repositions_accurately() {
+        let path = flac_path();
+        let mut session = DecodeSession::open_path(&path).expect("failed to open test FLAC");
+        let fmt = session.format();
+        assert!(fmt.sample_rate > 0, "FLAC must report a sample rate");
+        assert!(fmt.channels > 0, "FLAC must report a channel count");
+
+        let duration_ms = fmt.duration_ms.expect("FLAC must report duration");
+        let mid_ms = duration_ms / 2;
+
+        // Seek to the middle of the track.
+        let landed_ms = session.seek_ms(mid_ms).unwrap();
+        assert!(
+            (landed_ms as i64 - mid_ms as i64).abs() <= 100,
+            "FLAC seek landed at {landed_ms}ms, expected ~{mid_ms}ms"
+        );
+        assert!(!session.is_eof());
+
+        // Reading should produce frames.
+        let after = session.read_f32(512).unwrap();
+        assert!(!after.is_empty(), "FLAC should produce frames after seek");
+
+        // Seek to the beginning.
+        let landed_ms = session.seek_ms(0).unwrap();
+        assert_eq!(landed_ms, 0);
+        assert_eq!(session.position_ms(), 0);
+    }
+
+    #[test]
+    fn alac_seek_repositions_accurately() {
+        let path = alac_path();
+        let mut session = DecodeSession::open_path(&path).expect("failed to open test ALAC");
+        let fmt = session.format();
+        assert!(fmt.sample_rate > 0, "ALAC must report a sample rate");
+        assert!(fmt.channels > 0, "ALAC must report a channel count");
+
+        let duration_ms = fmt.duration_ms.expect("ALAC must report duration");
+        let mid_ms = duration_ms / 2;
+
+        // Seek to the middle of the track.
+        let landed_ms = session.seek_ms(mid_ms).unwrap();
+        assert!(
+            (landed_ms as i64 - mid_ms as i64).abs() <= 100,
+            "ALAC seek landed at {landed_ms}ms, expected ~{mid_ms}ms"
+        );
+        assert!(!session.is_eof());
+
+        // Reading should produce frames.
+        let after = session.read_f32(512).unwrap();
+        assert!(!after.is_empty(), "ALAC should produce frames after seek");
+
+        // Seek to the beginning.
+        let landed_ms = session.seek_ms(0).unwrap();
+        assert_eq!(landed_ms, 0);
+        assert_eq!(session.position_ms(), 0);
+    }
+
     #[test]
     fn unsupported_codec_is_rejected() {
-        // Build a WAV with an unsupported PCM codec tag (e.g. Microsoft ADPCM = 2).
-        // Construct a well-formed header (including the ADPCM extended fmt chunk
-        // with cbSize and wSamplesPerBlock) so the failure is specifically about
-        // the unsupported codec, not a malformed container.
+        // Build a WAV with an unsupported PCM codec tag (Microsoft ADPCM = 2).
+        // Construct a well-formed header so the failure is specifically about the
+        // unsupported codec, not a malformed container.
+        //
+        // Microsoft ADPCM extended format: WAVEFORMATEX (18 bytes) + cbSize (32)
+        // + wSamplesPerBlock (2 bytes) + coefficient table (30 bytes padding)
+        // = 50-byte fmt chunk.
         let sample_rate = 44_100u32;
         let channels = 2u16;
         let bits = 4u16;
@@ -524,35 +600,41 @@ mod tests {
         let avg_bytes_per_sec = sample_rate * u32::from(block_align) / samples_per_block;
         let data_len = block_align as u32 * 100; // 100 blocks
 
-        let fmt_chunk_size = 40u32; // 24-byte standard + 16-byte ADPCM extra
-        let mut buf = Vec::with_capacity(44 + fmt_chunk_size as usize + data_len as usize);
+        // WAVEFORMATEX (18 bytes) + 32 bytes extra data = 50-byte fmt chunk.
+        let fmt_chunk_size = 50u32;
+        let cb_size = 32u16; // 32 bytes of MS ADPCM-specific extra data follows
+
+        // RIFF size = 4("WAVE") + 4("fmt ") + 4(fmt size) + 50(fmt data)
+        //           + 4("data") + 4(data size) + data_len
+        //         = 70 + data_len
+        let mut buf = Vec::with_capacity(70 + data_len as usize);
         buf.extend_from_slice(b"RIFF");
-        // RIFF size = everything after the "RIFF" + size fields: fmt chunk + data chunk
-        buf.extend_from_slice(&(8 + fmt_chunk_size + 8 + data_len).to_le_bytes());
+        buf.extend_from_slice(&(70 + data_len).to_le_bytes());
         buf.extend_from_slice(b"WAVE");
         // fmt chunk
         buf.extend_from_slice(b"fmt ");
         buf.extend_from_slice(&fmt_chunk_size.to_le_bytes());
-        buf.extend_from_slice(&2u16.to_le_bytes()); // Microsoft ADPCM (unsupported)
+        buf.extend_from_slice(&2u16.to_le_bytes()); // wFormatTag = Microsoft ADPCM (unsupported)
         buf.extend_from_slice(&channels.to_le_bytes());
         buf.extend_from_slice(&sample_rate.to_le_bytes());
         buf.extend_from_slice(&avg_bytes_per_sec.to_le_bytes());
         buf.extend_from_slice(&block_align.to_le_bytes());
         buf.extend_from_slice(&bits.to_le_bytes());
-        buf.extend_from_slice(&32u16.to_le_bytes()); // cbSize (ADPCM extra bytes)
+        buf.extend_from_slice(&cb_size.to_le_bytes());
+        // Extra data: wSamplesPerBlock (2 bytes) + coefficient table (30 bytes).
         buf.extend_from_slice(&(samples_per_block as u16).to_le_bytes()); // wSamplesPerBlock
-                                                                          // data chunk
+        buf.extend(&[0u8; 30]); // coefficient table + padding (30 bytes)
+                                // data chunk
         buf.extend_from_slice(b"data");
         buf.extend_from_slice(&data_len.to_le_bytes());
         buf.resize(buf.len() + data_len as usize, 0);
 
         let err = DecodeSession::from_source(Box::new(Cursor::new(buf)), Some("wav")).unwrap_err();
         let msg = err.to_string();
+        // The error must specifically identify the unsupported codec, not a
+        // malformed container or EOF.
         assert!(
-            msg.contains("not yet enabled")
-                || msg.contains("unsupported")
-                || msg.contains("codec")
-                || msg.contains("end of stream"),
+            msg.contains("not yet enabled") || msg.contains("unsupported") || msg.contains("codec"),
             "unexpected error message: {msg}"
         );
     }

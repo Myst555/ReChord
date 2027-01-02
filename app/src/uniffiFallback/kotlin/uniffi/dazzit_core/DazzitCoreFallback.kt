@@ -84,6 +84,8 @@ data class DecodedTrackFormat(
     var sampleRate: UInt,
     var channels: UByte,
     var bitDepth: UShort,
+    /// Total decoded frames, if known. `None` for streams without a fixed length.
+    var totalFrames: ULong?,
     var durationMs: ULong,
 )
 
@@ -214,6 +216,9 @@ class RustDecoder internal constructor() : AutoCloseable {
     companion object {
         @Throws(PlayerException::class)
         fun openFd(inputFd: Int, hintExt: String): RustDecoder = missingNativeCore()
+
+        @Throws(PlayerException::class)
+        fun openPath(path: String): RustDecoder = missingNativeCore()
     }
 
     fun format(): DecodedTrackFormat = missingNativeCore()

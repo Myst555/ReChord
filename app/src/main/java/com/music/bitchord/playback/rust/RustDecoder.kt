@@ -70,7 +70,7 @@ class RustDecoder private constructor(
             return try {
                 val fd = parcelFd.detachFd()
                 RustDecoder(UniffiRustDecoder.openFd(fd, hintExt))
-            } catch (e: PlayerException) {
+            } catch (e: Throwable) {
                 null
             }
         }
@@ -84,7 +84,7 @@ class RustDecoder private constructor(
         fun openPath(path: String): RustDecoder? {
             return try {
                 RustDecoder(UniffiRustDecoder.openPath(path))
-            } catch (e: PlayerException) {
+            } catch (e: Throwable) {
                 null
             }
         }

@@ -161,6 +161,7 @@ import com.music.bitchord.playback.player.TrackChangeDispatcher
 import com.music.bitchord.playback.player.TrackChangeDispatcherHost
 import com.music.bitchord.playback.rust.RustFidelity
 import com.music.bitchord.playback.rust.RustFidelityBridge
+import com.music.bitchord.playback.rust.RustPcmDataSource
 import com.music.bitchord.playback.rust.RustPlayer
 import uniffi.dazzit_core.AudioFormat
 import uniffi.dazzit_core.LocalCodec
@@ -1640,8 +1641,11 @@ class PlaybackService : MediaLibraryService() {
         val upstreamDataSourceFactory = SmbDataSource.RoutingFactory(
             DefaultDataSource.Factory(this, buildResolvingFactory(reopenManifests = false)),
         )
-        val playbackDataSourceFactory = SmbDataSource.RoutingFactory(
-            DefaultDataSource.Factory(this, buildResolvingFactory(reopenManifests = true)),
+        val playbackDataSourceFactory = RustPcmDataSource.RoutingFactory(
+            this,
+            SmbDataSource.RoutingFactory(
+                DefaultDataSource.Factory(this, buildResolvingFactory(reopenManifests = true)),
+            ),
         )
         AudioCache.setUpstream(upstreamDataSourceFactory)
         // DsdExtractorsFactory: the stock extractors plus DSF/DFF, which Media3
